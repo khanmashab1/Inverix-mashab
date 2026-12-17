@@ -1,0 +1,43 @@
+name: Poll inverter telemetry
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: poll-inverter
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  poll:
+    name: Collect and ingest telemetry
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: collector/requirements.txt
+
+      - name: Install collector dependencies
+        run: python -m pip install --disable-pip-version-check -r collector/requirements.txt
+
+      - name: Poll inverter cloud and ingest snapshot
+        env:
+          COLLECTOR_MODE: ${{ secrets.COLLECTOR_MODE }}
+          SUPABASE_INGEST_URL: ${{ secrets.SUPABASE_INGEST_URL }}
+          INGEST_API_KEY: ${{ secrets.INGEST_API_KEY }}
+          TUMCAPP_USERNAME: ${{ secrets.TUMCAPP_USERNAME }}
+          TUMCAPP_PASSWORD_MD5: ${{ secrets.TUMCAPP_PASSWORD_MD5 }}
+          DEVICE_SN: ${{ secrets.DEVICE_SN }}
+          TUMCAPP_LOGIN_VRT: ${{ secrets.TUMCAPP_LOGIN_VRT }}
+        run: python collector/collect.py
