@@ -433,7 +433,7 @@
           </svg>
 
           <!-- Isometric House SVG (isometric-house theme) -->
-          <svg class="flow-svg flow-svg-isometric" viewBox="0 0 1120 370" role="img" aria-label="Isometric house solar energy flow">
+          <svg class="flow-svg flow-svg-isometric" viewBox="0 0 1120 380" role="img" aria-label="Isometric house solar energy flow">
             <defs>
               <marker id="iso-arrow-pv" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                 <polygon points="0,1.5 9,5 0,8.5" fill="var(--pv)"></polygon>
@@ -450,104 +450,142 @@
               <marker id="iso-arrow-load" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                 <polygon points="0,1.5 9,5 0,8.5" fill="var(--load)"></polygon>
               </marker>
+              <linearGradient id="iso-wall-left" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#1e293b"></stop>
+                <stop offset="100%" stop-color="#0f172a"></stop>
+              </linearGradient>
+              <linearGradient id="iso-wall-right" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#334155"></stop>
+                <stop offset="100%" stop-color="#1e293b"></stop>
+              </linearGradient>
               <linearGradient id="iso-roof-grad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#1e3a5f"></stop>
-                <stop offset="100%" stop-color="#0f1f38"></stop>
+                <stop offset="0%" stop-color="#475569"></stop>
+                <stop offset="100%" stop-color="#1e293b"></stop>
+              </linearGradient>
+              <linearGradient id="iso-roof-side" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#334155"></stop>
+                <stop offset="100%" stop-color="#0f172a"></stop>
               </linearGradient>
               <linearGradient id="iso-solar-grad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.85"></stop>
-                <stop offset="100%" stop-color="#1d4ed8" stop-opacity="0.9"></stop>
+                <stop offset="0%" stop-color="#38bdf8"></stop>
+                <stop offset="55%" stop-color="#1d4ed8"></stop>
+                <stop offset="100%" stop-color="#0f2557"></stop>
+              </linearGradient>
+              <linearGradient id="iso-floor-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#1e293b"></stop>
+                <stop offset="100%" stop-color="#090f1d"></stop>
               </linearGradient>
             </defs>
 
-            <!-- Isometric House Base & Walls -->
-            <g class="iso-house-structure" stroke="rgba(148, 197, 255, 0.25)" stroke-width="1.2">
-              <polygon points="150,275 430,335 760,265 480,210" fill="rgba(15, 32, 58, 0.72)"></polygon>
-              <polygon points="180,265 180,155 430,208 430,318" fill="rgba(12, 27, 49, 0.88)"></polygon>
-              <polygon points="430,318 430,208 720,148 720,255" fill="rgba(18, 38, 68, 0.82)"></polygon>
-              <!-- Roof -->
-              <polygon points="150,158 430,215 565,92 295,48" fill="url(#iso-roof-grad)"></polygon>
-              <polygon points="430,215 745,150 565,92" fill="rgba(22, 47, 82, 0.92)"></polygon>
-              <!-- Rooftop Solar Array -->
+            <!-- Shaded 3D Isometric House -->
+            <g class="iso-house-structure">
+              <!-- Ground / Floor Slab -->
+              <polygon points="180,285 450,348 765,274 495,214" fill="url(#iso-floor-grad)" stroke="#334155" stroke-width="1.2"></polygon>
+              <!-- Left Shaded Wall -->
+              <polygon points="205,274 205,162 450,218 450,330" fill="url(#iso-wall-left)" stroke="#334155" stroke-width="1"></polygon>
+              <!-- Right Shaded Wall -->
+              <polygon points="450,330 450,218 730,152 730,262" fill="url(#iso-wall-right)" stroke="#475569" stroke-width="1"></polygon>
+              <!-- Eaves / Roof Trim -->
+              <polygon points="182,165 450,224 585,98 318,46" fill="url(#iso-roof-grad)" stroke="#64748b" stroke-width="1.2"></polygon>
+              <polygon points="450,224 752,155 585,98" fill="url(#iso-roof-side)" stroke="#475569" stroke-width="1.2"></polygon>
+
+              <!-- Multi-Panel Rooftop Solar Array -->
               <g class="flow-node node-pv" data-node-target="kpi-pv" tabindex="0" role="button" aria-label="Solar generation details">
-                <polygon points="240,132 395,164 475,100 325,74" fill="url(#iso-solar-grad)" stroke="#7dd3fc" stroke-width="1.5"></polygon>
-                <line x1="292" y1="143" x2="375" y2="83" stroke="rgba(255,255,255,0.35)" stroke-width="1"></line>
-                <line x1="344" y1="154" x2="425" y2="91" stroke="rgba(255,255,255,0.35)" stroke-width="1"></line>
-                <line x1="282" y1="103" x2="435" y2="132" stroke="rgba(255,255,255,0.35)" stroke-width="1"></line>
+                <polygon points="258,136 420,170 502,102 342,72" fill="url(#iso-solar-grad)" stroke="#bae6fd" stroke-width="1.6"></polygon>
+                <line x1="298" y1="145" x2="382" y2="79" stroke="rgba(224,242,254,0.45)" stroke-width="1"></line>
+                <line x1="339" y1="153" x2="422" y2="87" stroke="rgba(224,242,254,0.45)" stroke-width="1"></line>
+                <line x1="380" y1="162" x2="462" y2="95" stroke="rgba(224,242,254,0.45)" stroke-width="1"></line>
+                <line x1="300" y1="104" x2="461" y2="136" stroke="rgba(224,242,254,0.45)" stroke-width="1"></line>
               </g>
             </g>
 
-            <!-- Wall-mounted Inverter Unit -->
+            <!-- 3D Shaded Wall-mounted White/Silver Inverter -->
             <g class="flow-node node-inverter" data-node-target="kpi-inverter" tabindex="0" role="button" aria-label="Inverter details">
-              <rect x="405" y="218" width="44" height="56" rx="6" fill="#0d233d" stroke="var(--inverter)" stroke-width="1.6"></rect>
-              <circle cx="427" cy="238" r="8" fill="rgba(56, 189, 248, 0.2)" stroke="var(--inverter)" stroke-width="1.2"></circle>
-              <rect x="415" y="254" width="24" height="8" rx="2" fill="rgba(52, 211, 153, 0.35)"></rect>
+              <polygon points="424,224 462,216 462,272 424,280" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.2"></polygon>
+              <polygon points="416,222 424,224 424,280 416,277" fill="#94a3b8"></polygon>
+              <circle cx="443" cy="240" r="6" fill="#0ea5e9"></circle>
+              <rect x="433" y="253" width="20" height="7" rx="1.5" fill="#10b981"></rect>
             </g>
 
-            <!-- Floor-mounted Battery Bank -->
+            <!-- 3D Shaded Floor-mounted Battery Bank -->
             <g class="flow-node node-battery" data-node-target="kpi-battery" tabindex="0" role="button" aria-label="Battery details">
-              <rect x="275" y="246" width="52" height="44" rx="5" fill="#0b262a" stroke="var(--battery)" stroke-width="1.6"></rect>
-              <rect x="285" y="255" width="32" height="10" rx="2" fill="rgba(45, 212, 191, 0.25)"></rect>
-              <rect x="285" y="270" width="32" height="10" rx="2" fill="rgba(45, 212, 191, 0.45)"></rect>
+              <polygon points="300,262 346,252 346,298 300,308" fill="#0f766e" stroke="#2dd4bf" stroke-width="1.2"></polygon>
+              <polygon points="288,257 300,262 300,308 288,302" fill="#115e59"></polygon>
+              <polygon points="288,257 334,247 346,252 300,262" fill="#14b8a6"></polygon>
+              <rect x="308" y="272" width="28" height="6" rx="1.5" fill="#99f6e4"></rect>
             </g>
 
-            <!-- Home Load Breaker Box -->
+            <!-- 3D Shaded Home Load Breaker Box -->
             <g class="flow-node node-load" data-node-target="kpi-load" tabindex="0" role="button" aria-label="Home load details">
-              <rect x="575" y="198" width="44" height="52" rx="5" fill="#1e1538" stroke="var(--load)" stroke-width="1.6"></rect>
-              <line x1="585" y1="214" x2="609" y2="214" stroke="var(--load)" stroke-width="2"></line>
-              <line x1="585" y1="226" x2="609" y2="226" stroke="var(--load)" stroke-width="2"></line>
-              <line x1="585" y1="238" x2="609" y2="238" stroke="var(--load)" stroke-width="2"></line>
+              <polygon points="592,202 634,193 634,246 592,255" fill="#4c1d95" stroke="#c084fc" stroke-width="1.2"></polygon>
+              <polygon points="584,199 592,202 592,255 584,251" fill="#3b0764"></polygon>
+              <line x1="601" y1="215" x2="625" y2="210" stroke="#e9d5ff" stroke-width="2"></line>
+              <line x1="601" y1="227" x2="625" y2="222" stroke="#e9d5ff" stroke-width="2"></line>
             </g>
 
-            <!-- Utility Grid Pole on Right -->
+            <!-- 3D Shaded Utility Grid Pole -->
             <g class="flow-node node-grid" data-node-target="kpi-grid" tabindex="0" role="button" aria-label="Grid input details">
-              <line x1="920" y1="88" x2="920" y2="275" stroke="#60a5fa" stroke-width="4" stroke-linecap="round"></line>
-              <line x1="880" y1="112" x2="960" y2="112" stroke="#60a5fa" stroke-width="3" stroke-linecap="round"></line>
-              <line x1="890" y1="138" x2="950" y2="138" stroke="#60a5fa" stroke-width="2.5" stroke-linecap="round"></line>
-              <circle cx="884" cy="112" r="4" fill="#93c5fd"></circle>
-              <circle cx="956" cy="112" r="4" fill="#93c5fd"></circle>
+              <rect x="914" y="88" width="12" height="196" rx="3" fill="#475569" stroke="#64748b" stroke-width="1"></rect>
+              <rect x="876" y="110" width="88" height="7" rx="2" fill="#64748b"></rect>
+              <rect x="886" y="138" width="68" height="6" rx="2" fill="#64748b"></rect>
+              <circle cx="882" cy="107" r="4.5" fill="#93c5fd"></circle>
+              <circle cx="958" cy="107" r="4.5" fill="#93c5fd"></circle>
             </g>
 
-            <!-- Animated Cables -->
+            <!-- Animated Energy Cables -->
             <g class="flow-lines" fill="none" stroke-linecap="round">
-              <path class="flow-line pv" data-line="pv" d="M365 148 L 365 200 L 405 232" marker-end="url(#iso-arrow-pv)"></path>
-              <path class="flow-line battery" data-line="battery" d="M405 256 L 327 268"></path>
-              <path class="flow-line load" data-line="load" d="M449 242 L 575 224" marker-end="url(#iso-arrow-load)"></path>
-              <path class="flow-line grid" data-line="grid" d="M884 112 C 780 120 710 210 619 224" marker-end="url(#iso-arrow-grid)"></path>
+              <path class="flow-line pv" data-line="pv" d="M382 146 L 382 204 L 416 232" marker-end="url(#iso-arrow-pv)"></path>
+              <path class="flow-line battery" data-line="battery" d="M416 260 L 346 276"></path>
+              <path class="flow-line load" data-line="load" d="M462 246 L 584 226" marker-end="url(#iso-arrow-load)"></path>
+              <path class="flow-line grid" data-line="grid" d="M882 107 C 790 116 720 206 634 222" marker-end="url(#iso-arrow-grid)"></path>
 
-              <path class="flow-pulse pv" data-flow="pv" d="M365 148 L 365 200 L 405 232"></path>
-              <path class="flow-pulse battery" data-flow="battery-charge" d="M405 256 L 327 268"></path>
-              <path class="flow-pulse battery" data-flow="battery-discharge" d="M327 268 L 405 256"></path>
-              <path class="flow-pulse load" data-flow="load" d="M449 242 L 575 224"></path>
-              <path class="flow-pulse grid" data-flow="grid" d="M884 112 C 780 120 710 210 619 224"></path>
+              <path class="flow-pulse pv" data-flow="pv" d="M382 146 L 382 204 L 416 232"></path>
+              <path class="flow-pulse battery" data-flow="battery-charge" d="M416 260 L 346 276"></path>
+              <path class="flow-pulse battery" data-flow="battery-discharge" d="M346 276 L 416 260"></path>
+              <path class="flow-pulse load" data-flow="load" d="M462 246 L 584 226"></path>
+              <path class="flow-pulse grid" data-flow="grid" d="M882 107 C 790 116 720 206 634 222"></path>
             </g>
 
-            <!-- Glass Callout Cards -->
+            <!-- Leader Lines & Compact Glass Callouts -->
             <g class="iso-callouts">
-              <g class="iso-callout pv flow-node node-pv" data-node-target="kpi-pv" transform="translate(80, 32)">
-                <rect width="166" height="52" rx="10"></rect>
-                <text class="iso-c-title" x="14" y="21">SOLAR ARRAY</text>
-                <text class="iso-c-val" x="14" y="40"><tspan data-bind="pvPower">&mdash;</tspan> W &middot; <tspan data-bind="pvVoltage">&mdash;</tspan> V</text>
+              <line class="iso-leader pv" x1="250" y1="68" x2="310" y2="96"></line>
+              <g class="iso-callout pv flow-node node-pv" data-node-target="kpi-pv" transform="translate(86, 40)">
+                <rect width="164" height="48" rx="8"></rect>
+                <line class="iso-accent pv" x1="12" y1="24" x2="152" y2="24"></line>
+                <text class="iso-c-title" x="12" y="17">SOLAR ARRAY</text>
+                <text class="iso-c-val" x="12" y="39"><tspan data-bind="pvPower">&mdash;</tspan> W &middot; <tspan data-bind="pvVoltage">&mdash;</tspan> V</text>
               </g>
-              <g class="iso-callout battery flow-node node-battery" data-node-target="kpi-battery" transform="translate(70, 250)">
-                <rect width="186" height="52" rx="10"></rect>
-                <text class="iso-c-title" x="14" y="21">BATTERY (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
-                <text class="iso-c-val" x="14" y="40"><tspan data-bind="batteryWatts">&mdash;</tspan> &middot; <tspan data-bind="batterySoc">&mdash;</tspan>%</text>
+
+              <line class="iso-leader battery" x1="262" y1="286" x2="288" y2="286"></line>
+              <g class="iso-callout battery flow-node node-battery" data-node-target="kpi-battery" transform="translate(82, 262)">
+                <rect width="180" height="48" rx="8"></rect>
+                <line class="iso-accent battery" x1="12" y1="24" x2="168" y2="24"></line>
+                <text class="iso-c-title" x="12" y="17">BATTERY (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
+                <text class="iso-c-val" x="12" y="39"><tspan data-bind="batteryWatts">&mdash;</tspan> &middot; <tspan data-bind="batterySoc">&mdash;</tspan>%</text>
               </g>
-              <g class="iso-callout inverter flow-node node-inverter" data-node-target="kpi-inverter" transform="translate(362, 294)">
-                <rect width="180" height="52" rx="10"></rect>
-                <text class="iso-c-title" x="14" y="21">INVEREX VEYRON 4kW</text>
-                <text class="iso-c-val" x="14" y="40"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; Eff <tspan data-bind="inverterEfficiency">&mdash;</tspan></text>
+
+              <line class="iso-leader inverter" x1="443" y1="280" x2="443" y2="306"></line>
+              <g class="iso-callout inverter flow-node node-inverter" data-node-target="kpi-inverter" transform="translate(358, 306)">
+                <rect width="174" height="48" rx="8"></rect>
+                <line class="iso-accent inverter" x1="12" y1="24" x2="162" y2="24"></line>
+                <text class="iso-c-title" x="12" y="17">INVEREX VEYRON 4kW</text>
+                <text class="iso-c-val" x="12" y="39"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; Eff <tspan data-bind="inverterEfficiency">&mdash;</tspan></text>
               </g>
-              <g class="iso-callout load flow-node node-load" data-node-target="kpi-load" transform="translate(636, 260)">
-                <rect width="166" height="52" rx="10"></rect>
-                <text class="iso-c-title" x="14" y="21">HOME LOAD</text>
-                <text class="iso-c-val" x="14" y="40"><tspan data-bind="loadPower">&mdash;</tspan> W &middot; <tspan data-bind="loadPercent">&mdash;</tspan></text>
+
+              <line class="iso-leader load" x1="634" y1="236" x2="664" y2="256"></line>
+              <g class="iso-callout load flow-node node-load" data-node-target="kpi-load" transform="translate(652, 256)">
+                <rect width="160" height="48" rx="8"></rect>
+                <line class="iso-accent load" x1="12" y1="24" x2="148" y2="24"></line>
+                <text class="iso-c-title" x="12" y="17">HOME LOAD</text>
+                <text class="iso-c-val" x="12" y="39"><tspan data-bind="loadPower">&mdash;</tspan> W &middot; <tspan data-bind="loadPercent">&mdash;</tspan></text>
               </g>
-              <g class="iso-callout grid flow-node node-grid" data-node-target="kpi-grid" transform="translate(866, 26)">
-                <rect width="176" height="52" rx="10"></rect>
-                <text class="iso-c-title" x="14" y="21">UTILITY GRID (<tspan data-bind="gridState">Standby</tspan>)</text>
-                <text class="iso-c-val" x="14" y="40"><tspan data-bind="gridPower">&mdash;</tspan> W &middot; <tspan data-bind="gridVoltage">&mdash;</tspan> V</text>
+
+              <line class="iso-leader grid" x1="882" y1="84" x2="882" y2="107"></line>
+              <g class="iso-callout grid flow-node node-grid" data-node-target="kpi-grid" transform="translate(838, 36)">
+                <rect width="176" height="48" rx="8"></rect>
+                <line class="iso-accent grid" x1="12" y1="24" x2="164" y2="24"></line>
+                <text class="iso-c-title" x="12" y="17">UTILITY GRID (<tspan data-bind="gridState">Standby</tspan>)</text>
+                <text class="iso-c-val" x="12" y="39"><tspan data-bind="gridPower">&mdash;</tspan> W &middot; <tspan data-bind="gridVoltage">&mdash;</tspan> V</text>
               </g>
             </g>
           </svg>
@@ -817,6 +855,7 @@
           </span>
           <span class="summary-meta">
             <span class="table-count" id="table-count">0 snapshots</span>
+            <button type="button" class="btn btn-ghost btn-small" id="open-history-button">View All History &rarr;</button>
             <svg class="icon summary-chevron" aria-hidden="true"><use href="#icon-chevron"></use></svg>
           </span>
         </summary>
@@ -844,6 +883,88 @@
         </div>
       </details>
     </main>
+
+    <section class="panel history-view" id="history-view" aria-label="Full telemetry history" hidden>
+      <div class="panel-heading history-view-head">
+        <div class="history-view-title-group">
+          <button type="button" class="btn" id="back-to-dashboard">&larr; Back to Live Dashboard</button>
+          <div>
+            <h2 class="panel-title">Telemetry History</h2>
+            <p class="panel-subtitle" id="history-view-meta">Loading telemetry records&hellip;</p>
+          </div>
+        </div>
+        <button type="button" class="btn" id="export-csv-button">Export CSV</button>
+      </div>
+
+      <div class="history-filters">
+        <label class="filter-field">
+          <span>Date Range</span>
+          <select id="history-range-filter">
+            <option value="today">Today</option>
+            <option value="24h" selected>Last 24h</option>
+            <option value="7d">Last 7d</option>
+            <option value="30d">Last 30d</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <label class="filter-field history-custom-date" id="history-from-wrap" hidden>
+          <span>From</span>
+          <input type="date" id="history-from">
+        </label>
+        <label class="filter-field history-custom-date" id="history-to-wrap" hidden>
+          <span>To</span>
+          <input type="date" id="history-to">
+        </label>
+        <label class="filter-field">
+          <span>Work Mode</span>
+          <select id="history-mode-filter">
+            <option value="all" selected>All Modes</option>
+            <option value="L">Grid / Line Mode (L)</option>
+            <option value="B">Battery Mode (B)</option>
+            <option value="C">Charge Mode (C)</option>
+            <option value="S">Standby / Solar (S)</option>
+            <option value="F">Fault Mode (F)</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Quick Filter</span>
+          <select id="history-watt-filter">
+            <option value="all" selected>All Readings</option>
+            <option value="pv_gt_0">PV &gt; 0 W</option>
+            <option value="load_gt_500">Load &gt; 500 W</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Time (PKT)</th>
+              <th scope="col">Mode</th>
+              <th scope="col" class="num">PV (W)</th>
+              <th scope="col" class="num">Grid (W)</th>
+              <th scope="col" class="num">Load (W)</th>
+              <th scope="col">Battery</th>
+              <th scope="col" class="num">SOC</th>
+              <th scope="col" class="num">Temp</th>
+              <th scope="col" class="num">Batt Temp</th>
+            </tr>
+          </thead>
+          <tbody id="history-table-body">
+            <tr><td colspan="9" class="table-empty">Loading history&hellip;</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="history-pagination">
+        <span id="history-page-info">Page 1 of 1</span>
+        <div class="history-page-buttons">
+          <button type="button" class="btn" id="history-prev-page" disabled>Previous</button>
+          <button type="button" class="btn" id="history-next-page" disabled>Next</button>
+        </div>
+      </div>
+    </section>
 
     <footer class="footer">
       <span>Inverex Veyron 4kW &middot; 24V &middot; Cloud telemetry via Tumcapp</span>

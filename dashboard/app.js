@@ -220,6 +220,11 @@
     settings: { ...DEFAULT_SETTINGS },
     alerts: [],
     lastNotifiedSignature: "",
+    view: "dashboard",
+    historyPage: 1,
+    historyPageSize: 20,
+    historyTotal: 0,
+    historyRows: [],
   };
 
   function byId(id) {
@@ -1098,7 +1103,7 @@
   }
 
   function renderTable() {
-    const limit = Math.max(1, Number(config.recentRows) || 10);
+    const limit = Math.min(3, Math.max(1, Number(config.recentRows) || 3));
     const rows = [...state.recent.rows]
       .sort((left, right) => right._time - left._time)
       .slice(0, limit);
@@ -1784,6 +1789,9 @@
       renderTable();
     }, 2900);
     renderAll();
+    if (state.view === "history" && state.historyPage === 1) {
+      loadHistoryPage(1);
+    }
   }
 
   function handleRealtimeStatus(status) {
@@ -2082,6 +2090,9 @@
     saveSettings();
     closeSettings();
     renderAll();
+    if (state.view === "history" && state.historyPage === 1) {
+      loadHistoryPage(1);
+    }
   }
 
   function resetSettings() {
@@ -2138,7 +2149,160 @@
     window.setTimeout(() => target.classList.remove("is-flash"), 1100);
   }
 
+  function setView(viewName) {
+    const mainEl = document.querySelector("main");
+    const historyEl = byId("history-view");
+    if (!mainEl || !historyEl) return;
+    const isHistory = viewName === "history";
+    state.view = isHistory ? "history" : "dashboard";
+    mainEl.hidden = isHistory;
+    historyEl.hidden = !isHistory;
+    if (isHistory) {
+      if (window.location.hash !== "#history") {
+        history.replaceState(null, "", "#history");
+      }
+      loadHistoryPage(state.historyPage);
+    } else if (window.location.hash === "#history") {
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }
+
+  function getHistoryFilterRange() {
+    const range = byId("history-range-filter")?.value || "24h";
+    const now = Date.now();
+    if (range === "today") {
+      return { startIso: new Date(pktDayStartMs(now)).toISOString(), endIso: null };
+    }
+    if (range === "24h") {
+      return { startIso: new Date(now - 24 * 3600000).toISOString(), endIso: null };
+    }
+    if (range === "7d") {
+      return { startIso: new Date(now - 7 * 24 * 3600000).toISOString(), endIso: null };
+    }
+    if (range === "30d") {
+      return { startIso: new Date(now - 30 * 24 * 3600000).toISOString(), endIso: null };
+    }
+    const fromVal = byId("history-from")?.value;
+    const toVal = byId("history-to")?.value;
+    return {
+      startIso: fromVal ? new Date(`${fromVal}T00:00:00+05:00`).toISOString() : null,
+      endIso: toVal ? new Date(`${toVal}T23:59:59+05:00`).toISOString() : null,
+    };
+  }
+
+  async function loadHistoryPage(page = 1) {
+    if (!state.supabase) return;
+    state.historyPage = Math.max(1, page);
+    const tbody = byId("history-table-body");
+    const metaEl = byId("history-view-meta");
+    const pageInfoEl = byId("history-page-info");
+    const prevBtn = byId("history-prev-page");
+    const nextBtn = byId("history-next-page");
+    if (!tbody) return;
+
+    tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Loading history\u2026</td></tr>';
+    const { startIso, endIso } = getHistoryFilterRange();
+    const mode = byId("history-mode-filter")?.value || "all";
+    const watt = byId("history-watt-filter")?.value || "all";
+
+    let query = state.supabase
+      .from("inverter_telemetry")
+      .select(TELEMETRY_COLUMNS, { count: "exact" })
+      .order("recorded_at", { ascending: false });
+
+    if (startIso) query = query.gte("recorded_at", startIso);
+    if (endIso) query = query.lte("recorded_at", endIso);
+    if (mode !== "all") query = query.eq("work_mode", mode);
+    if (watt === "pv_gt_0") query = query.gt("pv_w", 0);
+    if (watt === "load_gt_500") query = query.gt("load_w", 500);
+
+    const from = (state.historyPage - 1) * state.historyPageSize;
+    const to = from + state.historyPageSize - 1;
+    const { data, count, error } = await query.range(from, to);
+
+    if (error) {
+      tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Failed to load history.</td></tr>';
+      return;
+    }
+
+    const rows = (data || []).map(normalizeReading).filter(Boolean);
+    state.historyRows = rows;
+    state.historyTotal = Number(count) || 0;
+    const totalPages = Math.max(1, Math.ceil(state.historyTotal / state.historyPageSize));
+
+    if (metaEl) {
+      setText(metaEl, `${formatNumber(state.historyTotal, 0)} matching record${state.historyTotal === 1 ? "" : "s"}`);
+    }
+    if (pageInfoEl) {
+      setText(pageInfoEl, `Page ${state.historyPage} of ${totalPages}`);
+    }
+    if (prevBtn) prevBtn.disabled = state.historyPage <= 1;
+    if (nextBtn) nextBtn.disabled = state.historyPage >= totalPages;
+
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="table-empty">No readings match the selected filters.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = rows.map(readingRowHtml).join("");
+  }
+
+  function exportHistoryCsv() {
+    if (!state.historyRows.length) {
+      showToast("No rows on this page to export.", "warn");
+      return;
+    }
+    const headers = [
+      "recorded_at",
+      "work_mode",
+      "pv_w",
+      "pv_v",
+      "grid_w",
+      "grid_v",
+      "grid_hz",
+      "load_w",
+      "load_ratio_pct",
+      "battery_soc",
+      "battery_v",
+      "battery_a",
+      "inverter_temp",
+      "battery_temp",
+    ];
+    const lines = [headers.join(",")];
+    for (const row of state.historyRows) {
+      lines.push(headers.map((h) => JSON.stringify(row[h] ?? "")).join(","));
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `veyron-history-page-${state.historyPage}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
   function bindEvents() {
+    byId("open-history-button")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setView("history");
+    });
+    byId("back-to-dashboard")?.addEventListener("click", () => setView("dashboard"));
+    byId("export-csv-button")?.addEventListener("click", exportHistoryCsv);
+    byId("history-prev-page")?.addEventListener("click", () => loadHistoryPage(state.historyPage - 1));
+    byId("history-next-page")?.addEventListener("click", () => loadHistoryPage(state.historyPage + 1));
+
+    const onFilterChange = () => {
+      const isCustom = byId("history-range-filter")?.value === "custom";
+      const fromWrap = byId("history-from-wrap");
+      const toWrap = byId("history-to-wrap");
+      if (fromWrap) fromWrap.hidden = !isCustom;
+      if (toWrap) toWrap.hidden = !isCustom;
+      loadHistoryPage(1);
+    };
+    ["history-range-filter", "history-from", "history-to", "history-mode-filter", "history-watt-filter"].forEach(
+      (id) => byId(id)?.addEventListener("change", onFilterChange),
+    );
+
     els.syncButton.addEventListener("click", requestSync);
     els.errorRetry.addEventListener("click", () => {
       refreshLive(true);
@@ -2272,6 +2436,9 @@
     refreshLive();
     loadHistory();
     subscribeRealtime();
+    if (window.location.hash === "#history") {
+      setView("history");
+    }
 
     window.setInterval(() => {
       renderHeaderStatus();
