@@ -1934,6 +1934,33 @@
     }
   }
 
+  async function autoSync() {
+    if (
+      document.hidden ||
+      !state.supabase ||
+      state.syncInFlight ||
+      Date.now() < state.syncCooldownUntil
+    ) {
+      return;
+    }
+    const endpoint = syncEndpoint();
+    if (!endpoint) return;
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: config.supabaseKey,
+        },
+        body: "{}",
+      });
+      if (response.ok) {
+        startSyncCooldown(Number(config.syncCooldownSeconds) || 30);
+        window.setTimeout(() => refreshLive(), 1500);
+      }
+    } catch (_) {}
+  }
+
   function applyTheme(theme, persist = true) {
     const key = THEME_META[theme] ? theme : "dark";
     state.theme = key;
@@ -2249,6 +2276,7 @@
       () => refreshLive(),
       Math.max(15000, Number(config.refreshIntervalMs) || 45000),
     );
+    window.setInterval(() => autoSync(), 5 * 60 * 1000);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refreshLive();
     });
