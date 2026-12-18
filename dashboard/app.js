@@ -5,12 +5,16 @@
     {
       supabaseUrl: "",
       supabaseKey: "",
-      liveMaxAgeMinutes: 15,
-      staleMaxAgeMinutes: 60,
-      historyHours: 24,
+      syncUrl: "",
+      liveMaxAgeMinutes: 12,
+      staleMaxAgeMinutes: 30,
       recentRows: 10,
       refreshIntervalMs: 45000,
-      maxHistoryRows: 2000,
+      maxHistoryRows: 6000,
+      syncCooldownSeconds: 30,
+      batteryCapacityAh: 100,
+      timeZone: "Asia/Karachi",
+      defaultTimeframe: "24h",
     },
     window.INVERTER_DASHBOARD_CONFIG || {},
   );
@@ -18,29 +22,63 @@
   const TELEMETRY_COLUMNS = [
     "id",
     "recorded_at",
+    "device_sn",
+    "pv_w",
+    "pv_v",
+    "pv_today_kwh",
+    "grid_w",
+    "grid_v",
+    "grid_hz",
+    "load_w",
+    "load_ratio_pct",
+    "battery_soc",
+    "battery_v",
+    "battery_a",
+    "battery_temp",
+    "inverter_temp",
+    "work_mode",
     "source",
-    "pv_power_w",
-    "pv_voltage_v",
-    "grid_power_w",
-    "grid_voltage_v",
-    "grid_frequency_hz",
-    "load_power_w",
-    "load_percent",
-    "battery_voltage_v",
-    "battery_soc_pct",
-    "battery_current_a",
-    "inverter_temp_c",
-    "inverter_mode",
-    "fault_code",
+    "created_at",
   ].join(",");
-  const LATEST_COLUMNS = `${TELEMETRY_COLUMNS},minutes_since_last_update`;
+  const LATEST_COLUMNS = `${TELEMETRY_COLUMNS},age_minutes,connection_status,is_active`;
+
+  const TIMEFRAMES = {
+    live: {
+      label: "Live",
+      title: "Last 60 minutes",
+      chartLabel: "Last 60 Minutes",
+      windowMs: 3600000,
+      subtitle: "Rolling 60-minute window",
+    },
+    "24h": {
+      label: "24h",
+      title: "Rolling 24-hour window",
+      chartLabel: "Last 24 Hours",
+      windowMs: 24 * 3600000,
+      subtitle: "Rolling 24-hour window",
+    },
+    "7d": {
+      label: "7d",
+      title: "Rolling 7-day window",
+      chartLabel: "Last 7 Days",
+      windowMs: 7 * 24 * 3600000,
+      subtitle: "Rolling 7-day window",
+    },
+    "30d": {
+      label: "30d",
+      title: "Rolling 30-day window",
+      chartLabel: "Last 30 Days",
+      windowMs: 30 * 24 * 3600000,
+      subtitle: "Rolling 30-day window",
+    },
+  };
 
   const MODE_INFO = {
-    L: { name: "Line mode", description: "Grid / utility source is active" },
-    B: { name: "Battery mode", description: "Battery is supplying the load" },
-    S: { name: "Standby mode", description: "Standby or power-saving state" },
-    F: { name: "Fault mode", description: "Inverter has flagged a fault state" },
-    C: { name: "Charge mode", description: "Battery charging is in progress" },
+    L: { name: "Grid Mode", description: "Battery Charging" },
+    B: { name: "Battery Mode", description: "Supplying Load" },
+    S: { name: "Standby Mode", description: "Standby" },
+    F: { name: "Fault Mode", description: "Check Inverter" },
+    C: { name: "Charge Mode", description: "Charging Battery" },
   };
 
   const SOURCE_LABELS = {
@@ -50,26 +88,38 @@
 
   const REALTIME_VIEW = {
     connected: {
-      pill: "Realtime on",
-      ribbon: "Connected",
+      pill: "Realtime: Connected",
       title: "Supabase Realtime is connected",
     },
     connecting: {
-      pill: "Connecting",
-      ribbon: "Connecting\u2026",
+      pill: "Realtime: Connecting",
       title: "Connecting to Supabase Realtime",
     },
     reconnecting: {
-      pill: "Reconnecting",
-      ribbon: "Reconnecting\u2026",
+      pill: "Realtime: Reconnecting",
       title: "Realtime is reconnecting while polling continues",
     },
     disconnected: {
-      pill: "Realtime off",
-      ribbon: "Disconnected",
+      pill: "Realtime: Disconnected",
       title: "Realtime is disconnected; polling fallback stays active",
     },
   };
+
+  const THEME_META = {
+    dark: { name: "Dark Telemetry", themeColor: "#060e1b" },
+    indigo: { name: "Slate Indigo", themeColor: "#080b1e" },
+    emerald: { name: "Emerald Grid", themeColor: "#04110d" },
+    light: { name: "Light Daylight", themeColor: "#e9f0f8" },
+  };
+
+  const DEFAULT_SETTINGS = {
+    batteryCapacityAh: Math.max(10, Number(config.batteryCapacityAh) || 100),
+    notificationsEnabled: false,
+    reduceMotion: false,
+  };
+
+  const STORAGE_THEME = "inverter.theme";
+  const STORAGE_SETTINGS = "inverter.settings";
 
   const HTML_ESCAPES = {
     "&": "&amp;",
@@ -79,96 +129,145 @@
     "'": "&#39;",
   };
 
-  const snapshotTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  const TZ = config.timeZone || "Asia/Karachi";
+
+  function makeDateTimeFormat(options, locale = "en-US") {
+    try {
+      return new Intl.DateTimeFormat(locale, { timeZone: TZ, ...options });
+    } catch (_) {
+      return new Intl.DateTimeFormat(locale, options);
+    }
+  }
+
+  const snapshotTimeFormatter = makeDateTimeFormat({
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
   });
-  const fullTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  const badgeTimeFormatter = makeDateTimeFormat({
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const fullTimeFormatter = makeDateTimeFormat({
     dateStyle: "full",
     timeStyle: "long",
   });
-  const tooltipTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  const tooltipTimeFormatter = makeDateTimeFormat({
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   });
-  const axisTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  const axisTimeFormatter = makeDateTimeFormat({
     hour: "2-digit",
     minute: "2-digit",
   });
-  const tableTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  const axisDateFormatter = makeDateTimeFormat({
+    month: "short",
+    day: "numeric",
+  });
+  const tableTimeFormatter = makeDateTimeFormat({
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
   });
-  const tableDateFormatter = new Intl.DateTimeFormat(undefined, {
+  const tableDateFormatter = makeDateTimeFormat({
     month: "short",
     day: "numeric",
   });
-
+  const weekdayFormatter = makeDateTimeFormat({ weekday: "short" });
   const numberFormatters = new Map();
+
+  function makeStore() {
+    return { rows: [], ids: new Set(), times: new Set() };
+  }
 
   const state = {
     supabase: null,
     channel: null,
-    charts: { power: null, battery: null },
+    chart: null,
     chartsAvailable: false,
     latest: null,
     latestAge: null,
-    readings: [],
-    seenIds: new Set(),
-    seenTimes: new Set(),
+    timeframe: TIMEFRAMES[config.defaultTimeframe] ? config.defaultTimeframe : "24h",
+    history: makeStore(),
+    recent: makeStore(),
     realtimeStatus: "connecting",
     refreshInFlight: false,
     refreshQueued: false,
     manualQueued: false,
+    historyRequestId: 0,
     highlightId: null,
     highlightTimer: null,
+    syncInFlight: false,
+    syncCooldownUntil: 0,
+    syncTimer: null,
+    theme: "dark",
+    settings: { ...DEFAULT_SETTINGS },
+    alerts: [],
+    lastNotifiedSignature: "",
   };
 
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
   const els = {
-    statusBadge: document.getElementById("status-badge"),
-    statusLabel: document.getElementById("status-label"),
-    refreshButton: document.getElementById("refresh-button"),
-    realtimePill: document.getElementById("realtime-pill"),
-    realtimeText: document.getElementById("realtime-text"),
-    realtimeState: document.getElementById("realtime-state"),
-    errorBanner: document.getElementById("error-banner"),
-    errorMessage: document.getElementById("error-message"),
-    errorRetry: document.getElementById("error-retry"),
-    faultBanner: document.getElementById("fault-banner"),
-    faultCode: document.getElementById("fault-code"),
-    modeCode: document.getElementById("mode-code"),
-    modeName: document.getElementById("mode-name"),
-    modeDescription: document.getElementById("mode-description"),
-    lastUpdateAbsolute: document.getElementById("last-update-absolute"),
-    lastUpdateRelative: document.getElementById("last-update-relative"),
-    sourceValue: document.getElementById("source-value"),
-    sampleCount: document.getElementById("sample-count"),
-    kpiPvPower: document.getElementById("kpi-pv-power"),
-    kpiPvVoltage: document.getElementById("kpi-pv-voltage"),
-    kpiGridPower: document.getElementById("kpi-grid-power"),
-    kpiGridDetail: document.getElementById("kpi-grid-detail"),
-    kpiLoadPower: document.getElementById("kpi-load-power"),
-    kpiLoadPercent: document.getElementById("kpi-load-percent"),
-    kpiBatterySoc: document.getElementById("kpi-battery-soc"),
-    kpiBatteryProgress: document.getElementById("kpi-battery-progress"),
-    kpiBatteryBar: document.getElementById("kpi-battery-bar"),
-    kpiBatteryVoltage: document.getElementById("kpi-battery-voltage"),
-    kpiBatteryFlowLabel: document.getElementById("kpi-battery-flow-label"),
-    kpiBatteryCurrent: document.getElementById("kpi-battery-current"),
-    kpiTempValue: document.getElementById("kpi-temp-value"),
-    kpiTempStatus: document.getElementById("kpi-temp-status"),
-    powerChart: document.getElementById("power-chart"),
-    powerEmpty: document.getElementById("power-empty"),
-    batteryChart: document.getElementById("battery-chart"),
-    batteryEmpty: document.getElementById("battery-empty"),
-    tableCount: document.getElementById("table-count"),
-    readingsBody: document.getElementById("readings-body"),
+    statusBadge: byId("status-badge"),
+    statusLabel: byId("status-label"),
+    realtimePill: byId("realtime-pill"),
+    realtimeText: byId("realtime-text"),
+    agePill: byId("age-pill"),
+    ageText: byId("age-text"),
+    modePill: byId("mode-pill"),
+    modeCode: byId("mode-code"),
+    modeName: byId("mode-name"),
+    syncButton: byId("sync-button"),
+    syncLabel: byId("sync-label"),
+    timeframeControl: byId("timeframe-control"),
+    themeButton: byId("theme-button"),
+    notificationsButton: byId("notifications-button"),
+    notificationCount: byId("notification-count"),
+    settingsButton: byId("settings-button"),
+    faultBanner: byId("fault-banner"),
+    faultCode: byId("fault-code"),
+    errorBanner: byId("error-banner"),
+    errorMessage: byId("error-message"),
+    errorRetry: byId("error-retry"),
+    flowSource: byId("flow-source"),
+    flowUpdated: byId("flow-updated"),
+    historyChart: byId("history-chart"),
+    historyEmpty: byId("history-empty"),
+    historyWindow: byId("history-window"),
+    historySubtitle: byId("history-subtitle"),
+    historyRange: byId("history-range"),
+    historyPoints: byId("history-points"),
+    tableCount: byId("table-count"),
+    readingsBody: byId("readings-body"),
+    footerUpdated: byId("footer-updated"),
+    themePopover: byId("theme-popover"),
+    themeOptions: byId("theme-options"),
+    notificationsPopover: byId("notifications-popover"),
+    notificationsList: byId("notifications-list"),
+    notificationsEmpty: byId("notifications-empty"),
+    notificationsClose: byId("notifications-close"),
+    settingsDialog: byId("settings-dialog"),
+    settingsForm: byId("settings-form"),
+    settingsTheme: byId("settings-theme"),
+    settingsBatteryCapacity: byId("settings-battery-capacity"),
+    settingsNotifications: byId("settings-notifications"),
+    settingsReduceMotion: byId("settings-reduce-motion"),
+    settingsSyncUrl: byId("settings-sync-url"),
+    settingsClose: byId("settings-close"),
+    settingsCancel: byId("settings-cancel"),
+    settingsReset: byId("settings-reset"),
+    toastRegion: byId("toast-region"),
   };
 
   function escapeHtml(value) {
@@ -210,52 +309,37 @@
     return parsed === null ? "\u2014" : `${formatNumber(parsed, digits)}%`;
   }
 
-  function describeBatteryCurrent(value) {
-    const current = toNumber(value);
-    if (current === null) {
-      return {
-        label: "Current",
-        text: "\u2014",
-        className: "is-idle",
-        shortFlow: "",
-      };
-    }
-    if (current > 0.05) {
-      return {
-        label: "Charging",
-        text: `+${formatNumber(current, 1)} A`,
-        className: "is-charging",
-        shortFlow: "charging",
-      };
-    }
-    if (current < -0.05) {
-      return {
-        label: "Discharging",
-        text: `-${formatNumber(Math.abs(current), 1)} A`,
-        className: "is-discharging",
-        shortFlow: "discharging",
-      };
-    }
-    return {
-      label: "Idle",
-      text: "0.0 A",
-      className: "is-idle",
-      shortFlow: "idle",
-    };
+  function formatKwh(value) {
+    const parsed = toNumber(value);
+    return parsed === null ? "\u2014" : `${formatNumber(parsed, 2)} kWh`;
   }
 
-  function temperatureState(value) {
-    const temperature = toNumber(value);
-    if (temperature === null) {
-      return { label: "No sensor", className: "" };
-    }
-    if (temperature >= 70) {
-      return { label: "Hot", className: "temp-hot" };
-    }
-    if (temperature >= 55) {
-      return { label: "Warm", className: "temp-warm" };
-    }
-    return { label: "Normal", className: "temp-normal" };
+  function cssVar(name, fallback = "") {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name);
+    return value ? value.trim() : fallback;
+  }
+
+  function hexToRgba(value, alpha) {
+    const text = String(value || "").trim();
+    const match = /^#([0-9a-f]{6})$/i.exec(text);
+    if (!match) return `rgba(100, 116, 139, ${alpha})`;
+    const hex = match[1];
+    const red = parseInt(hex.slice(0, 2), 16);
+    const green = parseInt(hex.slice(2, 4), 16);
+    const blue = parseInt(hex.slice(4, 6), 16);
+    return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+  }
+
+  function chartAreaFill(context) {
+    const chart = context.chart;
+    const { ctx, chartArea } = chart;
+    if (!chartArea) return "transparent";
+    const base = context.dataset.borderColor || "#3b82f6";
+    const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+    gradient.addColorStop(0, hexToRgba(base, 0.26));
+    gradient.addColorStop(0.48, hexToRgba(base, 0.09));
+    gradient.addColorStop(1, hexToRgba(base, 0));
+    return gradient;
   }
 
   function normalizeReading(row) {
@@ -265,47 +349,72 @@
     return { ...row, _time: time };
   }
 
-  function idKey(reading) {
+  function readingId(reading) {
     return reading && reading.id !== null && reading.id !== undefined
       ? String(reading.id)
       : null;
   }
 
-  function rebuildSeenSets() {
-    state.seenIds = new Set();
-    state.seenTimes = new Set();
-    for (const reading of state.readings) {
-      const key = idKey(reading);
-      if (key !== null) state.seenIds.add(key);
-      state.seenTimes.add(reading._time);
+  function rebuildStore(store) {
+    store.ids = new Set();
+    store.times = new Set();
+    for (const reading of store.rows) {
+      const id = readingId(reading);
+      if (id !== null) store.ids.add(id);
+      store.times.add(reading._time);
     }
   }
 
-  function addReading(row) {
-    const reading = normalizeReading(row);
+  function pruneStore(store, cutoffMs, maxRows) {
+    let next = store.rows.filter((reading) => reading._time >= cutoffMs);
+    const limit = Math.max(1, Number(maxRows) || 6000);
+    if (next.length > limit) next = next.slice(-limit);
+    if (next.length !== store.rows.length) {
+      store.rows = next;
+      rebuildStore(store);
+    }
+  }
+
+  function addToStore(store, incoming, cutoffMs, maxRows) {
+    const reading = normalizeReading(incoming);
     if (!reading) return null;
-    const key = idKey(reading);
-    if (key !== null && state.seenIds.has(key)) return null;
-    if (state.seenTimes.has(reading._time)) return null;
-    if (key !== null) state.seenIds.add(key);
-    state.seenTimes.add(reading._time);
-    state.readings.push(reading);
-    state.readings.sort(
+    if (reading._time < cutoffMs) return null;
+    const id = readingId(reading);
+    if (id !== null && store.ids.has(id)) return null;
+    if (store.times.has(reading._time)) return null;
+    if (id !== null) store.ids.add(id);
+    store.times.add(reading._time);
+    store.rows.push(reading);
+    store.rows.sort(
       (left, right) =>
         left._time - right._time || Number(left.id || 0) - Number(right.id || 0),
     );
+    pruneStore(store, cutoffMs, maxRows);
     return reading;
   }
 
-  function pruneReadings() {
-    const cutoff = Date.now() - Number(config.historyHours) * 3600 * 1000;
-    let next = state.readings.filter((reading) => reading._time >= cutoff);
-    const maxRows = Math.max(1, Number(config.maxHistoryRows) || 2000);
-    if (next.length > maxRows) next = next.slice(-maxRows);
-    if (next.length !== state.readings.length) {
-      state.readings = next;
-      rebuildSeenSets();
+  function replaceStore(store, rows, cutoffMs, maxRows) {
+    const prepared = [];
+    const ids = new Set();
+    const times = new Set();
+    for (const raw of rows || []) {
+      const reading = normalizeReading(raw);
+      if (!reading) continue;
+      if (reading._time < cutoffMs) continue;
+      const id = readingId(reading);
+      if (id !== null && ids.has(id)) continue;
+      if (times.has(reading._time)) continue;
+      if (id !== null) ids.add(id);
+      times.add(reading._time);
+      prepared.push(reading);
     }
+    prepared.sort(
+      (left, right) =>
+        left._time - right._time || Number(left.id || 0) - Number(right.id || 0),
+    );
+    const limit = Math.max(1, Number(maxRows) || 6000);
+    store.rows = prepared.length > limit ? prepared.slice(-limit) : prepared;
+    rebuildStore(store);
   }
 
   function computeAgeMinutes() {
@@ -317,27 +426,58 @@
     return (Date.now() - state.latest._time) / 60000;
   }
 
+  function formatBadgeAge(ageMinutes) {
+    if (ageMinutes < 1) return "0m ago";
+    return `${Math.floor(ageMinutes)}m ago`;
+  }
+
   function getStatus() {
     if (!state.latest) {
-      return { key: "offline", label: "OFFLINE", ageMinutes: null };
+      return {
+        key: "offline",
+        connectionStatus: "offline",
+        label: "OFFLINE",
+        ageMinutes: null,
+      };
     }
     const ageMinutes = computeAgeMinutes();
     if (ageMinutes < -2) {
-      return { key: "offline", label: "OFFLINE", ageMinutes, future: true };
+      return {
+        key: "offline",
+        connectionStatus: "offline",
+        label: "OFFLINE \u00b7 clock skew",
+        ageMinutes,
+        future: true,
+      };
     }
     if (ageMinutes <= Number(config.liveMaxAgeMinutes)) {
-      return { key: "live", label: "LIVE", ageMinutes };
+      return {
+        key: "live",
+        connectionStatus: "active",
+        label: "LIVE \u00b7 Active",
+        ageMinutes,
+      };
     }
     if (ageMinutes <= Number(config.staleMaxAgeMinutes)) {
-      return { key: "stale", label: "STALE", ageMinutes };
+      return {
+        key: "stale",
+        connectionStatus: "stale",
+        label: `DELAYED \u00b7 ${formatBadgeAge(ageMinutes)}`,
+        ageMinutes,
+      };
     }
-    return { key: "offline", label: "OFFLINE", ageMinutes };
+    return {
+      key: "offline",
+      connectionStatus: "offline",
+      label: `OFFLINE \u00b7 ${formatBadgeAge(ageMinutes)}`,
+      ageMinutes,
+    };
   }
 
   function formatRelativeAge(ageMinutes) {
     if (ageMinutes === null) return "Waiting for first poll";
     if (ageMinutes < -2) {
-      return `Snapshot is ${Math.ceil(Math.abs(ageMinutes))} min in the future`;
+      return `In ${Math.ceil(Math.abs(ageMinutes))} min`;
     }
     if (ageMinutes < 1) return "Updated just now";
     if (ageMinutes < 60) return `Updated ${Math.floor(ageMinutes)} min ago`;
@@ -345,544 +485,529 @@
     if (hours < 24) {
       const minutes = Math.floor(ageMinutes % 60);
       return minutes > 0
-        ? `Updated ${hours} h ${minutes} min ago`
-        : `Updated ${hours} h ago`;
+        ? `Updated ${hours}h ${minutes}m ago`
+        : `Updated ${hours}h ago`;
     }
     const days = Math.floor(hours / 24);
     const remainingHours = hours % 24;
     return remainingHours > 0
-      ? `Updated ${days} d ${remainingHours} h ago`
-      : `Updated ${days} d ago`;
+      ? `Updated ${days}d ${remainingHours}h ago`
+      : `Updated ${days}d ago`;
   }
 
-  function renderFreshness() {
+  function formatSyncAge(ageMinutes) {
+    if (ageMinutes === null) return "Sync: Waiting for data";
+    if (ageMinutes < -2) {
+      return `Sync: In ${Math.ceil(Math.abs(ageMinutes))} min`;
+    }
+    if (ageMinutes < 1) return "Sync: Just now";
+    if (ageMinutes < 60) return `Sync: ${Math.floor(ageMinutes)} min ago`;
+    const hours = Math.floor(ageMinutes / 60);
+    if (hours < 24) {
+      const minutes = Math.floor(ageMinutes % 60);
+      return minutes > 0
+        ? `Sync: ${hours}h ${minutes}m ago`
+        : `Sync: ${hours}h ago`;
+    }
+    const days = Math.floor(hours / 24);
+    const remainingHours = hours % 24;
+    return remainingHours > 0
+      ? `Sync: ${days}d ${remainingHours}h ago`
+      : `Sync: ${days}d ago`;
+  }
+
+  function describeBatteryCurrent(value) {
+    const current = toNumber(value);
+    if (current === null) {
+      return { label: "Current", text: "\u2014", className: "is-idle", flow: "idle" };
+    }
+    if (current > 0.05) {
+      return {
+        label: "Charging",
+        text: `+${formatNumber(current, 1)} A`,
+        className: "is-charging",
+        flow: "charging",
+      };
+    }
+    if (current < -0.05) {
+      return {
+        label: "Discharging",
+        text: `-${formatNumber(Math.abs(current), 1)} A`,
+        className: "is-discharging",
+        flow: "discharging",
+      };
+    }
+    return { label: "Idle", text: "0.0 A", className: "is-idle", flow: "idle" };
+  }
+
+  function describeTemperature(value) {
+    const temperature = toNumber(value);
+    if (temperature === null) {
+      return { label: "No sensor", className: "" };
+    }
+    if (temperature >= 70) return { label: "Hot", className: "is-danger" };
+    if (temperature >= 55) return { label: "Warm", className: "is-warn" };
+    return { label: "Normal", className: "is-good" };
+  }
+
+  function pktDayStartMs(nowMs = Date.now()) {
+    const shifted = new Date(nowMs + 5 * 3600000);
+    return (
+      Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) -
+      5 * 3600000
+    );
+  }
+
+  function formatDurationHours(hours) {
+    if (!Number.isFinite(hours) || hours <= 0) return "\u2014";
+    if (hours > 99) return "&gt; 99h";
+    const totalMinutes = Math.round(hours * 60);
+    const wholeHours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes > 0 ? `${wholeHours}h ${minutes}m` : `${wholeHours}h`;
+  }
+
+  function integrateEnergyKwh(rows, field, startMs, endMs) {
+    let totalWh = 0;
+    let intervals = 0;
+    for (let index = 1; index < rows.length; index += 1) {
+      const previous = rows[index - 1];
+      const current = rows[index];
+      if (current._time <= startMs || previous._time >= endMs) continue;
+      const intervalStart = Math.max(previous._time, startMs);
+      const intervalEnd = Math.min(current._time, endMs);
+      if (intervalEnd <= intervalStart) continue;
+      const gapMinutes = (intervalEnd - intervalStart) / 60000;
+      if (gapMinutes > 45) continue;
+      const left = toNumber(previous[field]) ?? 0;
+      const right = toNumber(current[field]) ?? 0;
+      const averageWatts = (left + right) / 2;
+      totalWh += averageWatts * (gapMinutes / 60);
+      intervals += 1;
+    }
+    return intervals > 0 ? totalWh / 1000 : null;
+  }
+
+  function resolvePvTodayKwh(latest, rows, now = Date.now()) {
+    const reported = latest ? toNumber(latest.pv_today_kwh) : null;
+    if (reported !== null) return reported;
+    return rows.length
+      ? integrateEnergyKwh(rows, "pv_w", pktDayStartMs(now), now)
+      : null;
+  }
+
+  function isFaultMode(latest) {
+    if (!latest || latest.work_mode === null || latest.work_mode === undefined) {
+      return false;
+    }
+    return String(latest.work_mode).trim().toUpperCase() === "F";
+  }
+
+  function estimateRemainingTime(latest) {
+    if (!latest) return "\u2014";
+    const current = toNumber(latest.battery_a);
+    const soc = toNumber(latest.battery_soc);
+    const voltage = toNumber(latest.battery_v) || 24;
+    const capacityAh = Math.max(
+      10,
+      Number(state.settings.batteryCapacityAh) || DEFAULT_SETTINGS.batteryCapacityAh,
+    );
+    if (current !== null && current > 0.1) return "Charging";
+    if (soc !== null && soc >= 99.5 && (current === null || Math.abs(current) < 0.1)) {
+      return "Full";
+    }
+    let dischargeWatts = 0;
+    if (current !== null && current < -0.1) {
+      dischargeWatts = Math.abs(current) * voltage;
+    } else {
+      const pv = toNumber(latest.pv_w) ?? 0;
+      const grid = toNumber(latest.grid_w) ?? 0;
+      const load = toNumber(latest.load_w) ?? 0;
+      dischargeWatts = Math.max(0, load - pv - grid);
+    }
+    if (dischargeWatts <= 1 || soc === null) return "\u2014";
+    const usableWh = capacityAh * 24 * (soc / 100);
+    const hours = usableWh / dischargeWatts;
+    const text = formatDurationHours(hours);
+    return text === "\u2014" ? text : text.replace("&gt;", ">");
+  }
+
+  function estimateEfficiency(latest) {
+    if (!latest) return "\u2014";
+    const pv = toNumber(latest.pv_w) ?? 0;
+    const grid = toNumber(latest.grid_w) ?? 0;
+    const load = toNumber(latest.load_w) ?? 0;
+    const current = toNumber(latest.battery_a);
+    const voltage = toNumber(latest.battery_v) || 24;
+    const batteryDischarge =
+      current !== null && current < 0 ? Math.abs(current) * voltage : 0;
+    const supply = pv + grid + batteryDischarge;
+    if (supply <= 1) return "\u2014";
+    const efficiency = Math.max(0, Math.min(100, (load / supply) * 100));
+    return `${formatNumber(efficiency, 0)}%`;
+  }
+
+  function renderHeaderStatus() {
     const status = getStatus();
-    const liveLimit = Number(config.liveMaxAgeMinutes);
-    const staleLimit = Number(config.staleMaxAgeMinutes);
+    const latestDate = state.latest ? new Date(state.latest.recorded_at) : null;
+    const exactTimestamp =
+      latestDate && Number.isFinite(latestDate.getTime())
+        ? `${badgeTimeFormatter.format(latestDate)} PKT`
+        : "";
 
     els.statusBadge.className = `status-badge status-${status.key}`;
+    els.statusBadge.dataset.connectionStatus = status.connectionStatus;
     setText(els.statusLabel, status.label);
-    els.statusBadge.title = status.future
-      ? "Latest snapshot is timestamped in the future. Check the device or dashboard clock."
-      : `LIVE: up to ${liveLimit} min old. STALE: up to ${staleLimit} min old. OFFLINE: older or no data.`;
+    els.statusBadge.title = exactTimestamp
+      ? status.future
+        ? `Latest snapshot is timestamped in the future: ${exactTimestamp}. Check the device or dashboard clock.`
+        : `Latest snapshot: ${exactTimestamp}`
+      : "No snapshot received yet";
     els.statusBadge.setAttribute(
       "aria-label",
       `Telemetry status: ${status.label}${
-        status.ageMinutes === null ? "" : `, ${formatRelativeAge(status.ageMinutes)}`
+        exactTimestamp ? `, latest snapshot ${exactTimestamp}` : ""
       }`,
     );
 
     if (state.latest) {
-      const date = new Date(state.latest.recorded_at);
-      setText(els.lastUpdateAbsolute, snapshotTimeFormatter.format(date));
-      els.lastUpdateAbsolute.title = fullTimeFormatter.format(date);
-      setText(els.lastUpdateRelative, formatRelativeAge(status.ageMinutes));
-
+      const date = latestDate;
+      setText(els.ageText, formatSyncAge(status.ageMinutes));
+      els.agePill.title = `Latest cloud snapshot: ${snapshotTimeFormatter.format(date)} PKT`;
       const rawSource = state.latest.source ? String(state.latest.source) : "";
-      setText(els.sourceValue, SOURCE_LABELS[rawSource] || rawSource || "\u2014");
-      els.sourceValue.title = rawSource;
+      setText(
+        els.flowSource,
+        SOURCE_LABELS[rawSource] || rawSource || "Cloud telemetry",
+      );
+      els.flowSource.title = rawSource;
+      setText(els.flowUpdated, formatRelativeAge(status.ageMinutes));
+      setText(
+        els.footerUpdated,
+        `Last snapshot ${snapshotTimeFormatter.format(date)} PKT`,
+      );
     } else {
-      setText(els.lastUpdateAbsolute, "\u2014");
-      els.lastUpdateAbsolute.removeAttribute("title");
-      setText(els.lastUpdateRelative, "Waiting for first poll");
-      setText(els.sourceValue, "\u2014");
-      els.sourceValue.removeAttribute("title");
+      setText(els.ageText, "Sync: Waiting for data");
+      els.agePill.title = "No snapshot received yet";
+      setText(els.flowSource, "Cloud telemetry");
+      setText(els.flowUpdated, "No snapshot yet");
+      setText(els.footerUpdated, "Waiting for telemetry");
     }
 
-    const count = state.readings.length;
-    const snapshotLabel = `${formatNumber(count, 0)} snapshot${
-      count === 1 ? "" : "s"
-    } in last 24 h`;
-    setText(els.sampleCount, snapshotLabel);
-    setText(els.tableCount, snapshotLabel);
-  }
-
-  function renderMode() {
     const rawMode =
-      state.latest && state.latest.inverter_mode !== null && state.latest.inverter_mode !== undefined
-        ? String(state.latest.inverter_mode).trim().toUpperCase()
+      state.latest &&
+      state.latest.work_mode !== null &&
+      state.latest.work_mode !== undefined
+        ? String(state.latest.work_mode).trim().toUpperCase()
         : "";
     const info =
       MODE_INFO[rawMode] ||
       (rawMode
         ? { name: `Mode ${rawMode}`, description: "Reported by the inverter" }
-        : {
-            name: "Waiting for telemetry",
-            description: "No snapshot has been received yet",
-          });
-
+        : { name: "No telemetry", description: "Waiting for telemetry" });
     setText(els.modeCode, rawMode ? rawMode.slice(0, 2) : "\u2014");
     els.modeCode.dataset.mode = rawMode;
-    els.modeCode.title = rawMode ? `Work mode: ${rawMode}` : "";
-    setText(els.modeName, info.name);
-    setText(els.modeDescription, info.description);
+    setText(
+      els.modeName,
+      state.latest ? `${info.name} (${info.description})` : "No telemetry",
+    );
+    els.modePill.title = state.latest
+      ? `Work Mode: ${info.name} (${info.description})`
+      : info.description;
+  }
+
+  function renderFlow(latest) {
+    const pvPower = toNumber(latest?.pv_w) ?? 0;
+    const gridPower = toNumber(latest?.grid_w) ?? 0;
+    const loadPower = toNumber(latest?.load_w) ?? 0;
+    const batteryCurrent = toNumber(latest?.battery_a);
+    const batteryVoltage = toNumber(latest?.battery_v);
+    const batterySoc = toNumber(latest?.battery_soc);
+    const batteryCurrentInfo = describeBatteryCurrent(batteryCurrent);
+    const loadPercent = toNumber(latest?.load_ratio_pct);
+    const temperature = toNumber(latest?.inverter_temp);
+    const tempInfo = describeTemperature(temperature);
+    const rows = state.recent.rows;
+    const pvToday = resolvePvTodayKwh(latest, rows);
+    const peakLoad = rows.length
+      ? Math.max(...rows.map((row) => toNumber(row.load_w) ?? 0))
+      : null;
+    const gridState =
+      gridPower > 5 || (toNumber(latest?.grid_v) ?? 0) > 180
+        ? "Active"
+        : "Standby";
+    const fanState =
+      temperature === null
+        ? "\u2014"
+        : temperature >= 45 || loadPower >= 2000
+          ? "Active"
+          : "Idle";
+
+    const bindings = {
+      pvPower: pvPower > 0 || latest ? formatNumber(pvPower, 0) : "\u2014",
+      pvVoltage: latest ? formatNumber(latest.pv_v, 1) : "\u2014",
+      pvToday: pvToday === null ? "\u2014" : formatNumber(pvToday, 2),
+      gridPower: latest ? formatNumber(gridPower, 0) : "\u2014",
+      gridVoltage: latest ? formatNumber(latest.grid_v, 1) : "\u2014",
+      gridFrequency: latest ? formatNumber(latest.grid_hz, 1) : "\u2014",
+      gridState,
+      batterySoc: latest ? formatNumber(batterySoc, 1) : "\u2014",
+      batteryVoltage: latest ? formatNumber(batteryVoltage, 1) : "\u2014",
+      batteryCurrent: batteryCurrentInfo.text,
+      batteryFlow: batteryCurrentInfo.flow === "charging"
+        ? "Charging"
+        : batteryCurrentInfo.flow === "discharging"
+          ? "Discharging"
+          : "Idle",
+      batteryRemaining: estimateRemainingTime(latest),
+      loadPower: latest ? formatNumber(loadPower, 0) : "\u2014",
+      loadPercent: formatPercent(loadPercent, 1),
+      loadPeak: peakLoad === null ? "\u2014" : `${formatNumber(peakLoad / 1000, 2)} kW`,
+      inverterTemp: latest ? formatNumber(temperature, 1) : "\u2014",
+      inverterThermal: tempInfo.label,
+      inverterEfficiency: estimateEfficiency(latest),
+      fanState,
+    };
+
+    document.querySelectorAll("[data-bind]").forEach((node) => {
+      const key = node.getAttribute("data-bind");
+      if (key in bindings) setText(node, bindings[key]);
+    });
+
+    const activeFlows = {
+      pv: latest && pvPower > 5,
+      grid: latest && gridPower > 5,
+      load: latest && loadPower > 5,
+      "battery-charge": latest && batteryCurrent !== null && batteryCurrent > 0.05,
+      "battery-discharge": latest && batteryCurrent !== null && batteryCurrent < -0.05,
+    };
+    document.querySelectorAll("[data-flow]").forEach((path) => {
+      const key = path.getAttribute("data-flow");
+      path.classList.toggle("is-active", Boolean(activeFlows[key]));
+    });
+
+    const socClamped =
+      batterySoc === null ? 0 : Math.max(0, Math.min(100, batterySoc));
+    document.querySelectorAll("[data-battery-ring]").forEach((ring) => {
+      ring.style.strokeDashoffset = String(100 - socClamped);
+      ring.style.opacity = batterySoc === null ? "0.2" : "1";
+      ring.classList.toggle("is-low", batterySoc !== null && batterySoc < 20);
+    });
+
+    const activeNodes = {
+      "kpi-pv": Boolean(latest && pvPower > 5),
+      "kpi-grid": Boolean(latest && gridPower > 5),
+      "kpi-battery": Boolean(
+        latest &&
+          (batteryCurrentInfo.flow !== "idle" || (batterySoc !== null && batterySoc > 0)),
+      ),
+      "kpi-inverter": Boolean(latest),
+      "kpi-load": Boolean(latest && loadPower > 5),
+    };
+    document.querySelectorAll(".flow-node").forEach((node) => {
+      const active = Boolean(activeNodes[node.getAttribute("data-node-target")]);
+      node.classList.toggle("is-active", active);
+      node.classList.toggle("is-idle", !active);
+    });
+  }
+
+  function renderSparkline(elementId, values) {
+    const element = byId(elementId);
+    if (!element) return;
+    const line = element.querySelector("polyline");
+    if (!line) return;
+    const numbers = values
+      .map((value) => toNumber(value))
+      .filter((value) => value !== null);
+    if (numbers.length < 2) {
+      line.setAttribute("points", "");
+      return;
+    }
+    const min = Math.min(...numbers);
+    const max = Math.max(...numbers);
+    const range = max - min || 1;
+    const points = numbers.map((value, index) => {
+      const x = (index / (numbers.length - 1)) * 100;
+      const y = 25 - ((value - min) / range) * 22;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    line.setAttribute("points", points.join(" "));
+  }
+
+  function renderLoadBars(rows) {
+    const container = byId("load-bars");
+    if (!container) return;
+    const bucketCount = 12;
+    const bucketMs = (24 * 3600000) / bucketCount;
+    const now = Date.now();
+    const buckets = Array.from({ length: bucketCount }, () => []);
+    for (const row of rows) {
+      const age = now - row._time;
+      if (age < 0 || age > 24 * 3600000) continue;
+      const index = Math.min(
+        bucketCount - 1,
+        Math.floor((24 * 3600000 - 1 - age) / bucketMs),
+      );
+      buckets[index].push(toNumber(row.load_w) ?? 0);
+    }
+    const averages = buckets.map((bucket) =>
+      bucket.length
+        ? bucket.reduce((sum, value) => sum + value, 0) / bucket.length
+        : 0,
+    );
+    const max = Math.max(...averages, 1);
+    container.innerHTML = averages
+      .map((value) => {
+        const height = Math.max(2, Math.round((value / max) * 28));
+        const isPeak = value > 0 && value === max;
+        return `<span class="${isPeak ? "is-peak" : ""}" style="height:${height}px"></span>`;
+      })
+      .join("");
   }
 
   function renderKpis() {
     const latest = state.latest;
-    const pvPower = toNumber(latest?.pv_power_w);
-    const pvVoltage = toNumber(latest?.pv_voltage_v);
-    const gridPower = toNumber(latest?.grid_power_w);
-    const gridVoltage = toNumber(latest?.grid_voltage_v);
-    const gridFrequency = toNumber(latest?.grid_frequency_hz);
-    const loadPower = toNumber(latest?.load_power_w);
-    const loadPercent = toNumber(latest?.load_percent);
-    const batterySoc = toNumber(latest?.battery_soc_pct);
-    const batteryVoltage = toNumber(latest?.battery_voltage_v);
-    const batteryCurrent = describeBatteryCurrent(latest?.battery_current_a);
-    const temperature = toNumber(latest?.inverter_temp_c);
-    const tempState = temperatureState(temperature);
+    const rows = state.recent.rows;
+    const dayStart = pktDayStartMs();
+    const now = Date.now();
 
-    setText(els.kpiPvPower, pvPower === null ? "\u2014" : formatNumber(pvPower, 0));
-    setText(els.kpiPvVoltage, formatWithUnit(pvVoltage, 1, "V"));
+    const pvPower = toNumber(latest?.pv_w);
+    const pvVoltage = toNumber(latest?.pv_v);
+    const pvYield = resolvePvTodayKwh(latest, rows, now);
+    const batterySoc = toNumber(latest?.battery_soc);
+    const batteryVoltage = toNumber(latest?.battery_v);
+    const batteryCurrent = describeBatteryCurrent(latest?.battery_a);
+    const loadPower = toNumber(latest?.load_w);
+    const loadPercent = toNumber(latest?.load_ratio_pct);
+    const loadDaily = rows.length
+      ? integrateEnergyKwh(rows, "load_w", dayStart, now)
+      : null;
+    const loadPeak = rows.length
+      ? Math.max(...rows.map((row) => toNumber(row.load_w) ?? 0))
+      : null;
+    const gridPower = toNumber(latest?.grid_w);
+    const gridVoltage = toNumber(latest?.grid_v);
+    const gridFrequency = toNumber(latest?.grid_hz);
+    const temperature = toNumber(latest?.inverter_temp);
+    const tempInfo = describeTemperature(temperature);
 
-    setText(els.kpiGridPower, gridPower === null ? "\u2014" : formatNumber(gridPower, 0));
-    const supplyParts = [];
-    if (gridVoltage !== null) supplyParts.push(`${formatNumber(gridVoltage, 1)} V`);
-    if (gridFrequency !== null) supplyParts.push(`${formatNumber(gridFrequency, 1)} Hz`);
-    setText(els.kpiGridDetail, supplyParts.length ? supplyParts.join(" \u00b7 ") : "\u2014");
+    setText(
+      byId("kpi-pv-power"),
+      pvPower === null ? "\u2014" : formatNumber(pvPower, 0),
+    );
+    setText(byId("kpi-pv-yield"), formatKwh(pvYield));
+    setText(byId("kpi-pv-voltage"), formatWithUnit(pvVoltage, 1, "V"));
+    const pvBadge = byId("kpi-pv-badge");
+    setText(pvBadge, latest ? (pvPower > 5 ? "Producing" : "Idle") : "No data");
+    pvBadge.className = `kpi-badge ${latest && pvPower > 5 ? "is-live" : ""}`;
 
-    setText(els.kpiLoadPower, loadPower === null ? "\u2014" : formatNumber(loadPower, 0));
-    setText(els.kpiLoadPercent, formatPercent(loadPercent, 1));
+    setText(
+      byId("kpi-battery-soc"),
+      batterySoc === null ? "\u2014" : formatNumber(batterySoc, 1),
+    );
+    setText(byId("kpi-battery-voltage"), formatWithUnit(batteryVoltage, 1, "V"));
+    setText(byId("kpi-battery-current"), batteryCurrent.text);
+    setText(byId("kpi-battery-remaining"), estimateRemainingTime(latest));
+    const ring = byId("battery-ring");
+    const socClamped = batterySoc === null ? 0 : Math.max(0, Math.min(100, batterySoc));
+    const circumference = 2 * Math.PI * 18;
+    ring.style.strokeDashoffset = String(circumference * (1 - socClamped / 100));
+    ring.style.stroke =
+      batterySoc !== null && batterySoc < 20 ? "var(--danger)" : "var(--battery)";
+    const batteryBadge = byId("kpi-battery-badge");
+    setText(batteryBadge, batteryCurrent.label);
+    batteryBadge.className = `kpi-badge ${
+      batteryCurrent.flow === "charging"
+        ? "is-good"
+        : batteryCurrent.flow === "discharging"
+          ? "is-warn"
+          : ""
+    }`;
 
-    setText(els.kpiBatterySoc, batterySoc === null ? "\u2014" : formatNumber(batterySoc, 1));
-    const batteryWidth = batterySoc === null ? 0 : Math.max(0, Math.min(100, batterySoc));
-    els.kpiBatteryBar.style.width = `${batteryWidth}%`;
-    els.kpiBatteryBar.className = "kpi-progress-bar";
-    if (batterySoc !== null) {
-      if (batterySoc < 20) els.kpiBatteryBar.classList.add("level-low");
-      else if (batterySoc < 50) els.kpiBatteryBar.classList.add("level-mid");
-      else els.kpiBatteryBar.classList.add("level-good");
-    }
-    els.kpiBatteryProgress.setAttribute("aria-valuenow", String(Math.round(batteryWidth)));
-    setText(els.kpiBatteryVoltage, formatWithUnit(batteryVoltage, 1, "V"));
-    setText(els.kpiBatteryFlowLabel, batteryCurrent.label);
-    setText(els.kpiBatteryCurrent, batteryCurrent.text);
-    els.kpiBatteryCurrent.className = batteryCurrent.className;
-    els.kpiBatteryFlowLabel.title =
-      "Positive current is charging; negative current is discharging";
+    setText(
+      byId("kpi-load-power"),
+      loadPower === null ? "\u2014" : formatNumber(loadPower, 0),
+    );
+    setText(byId("kpi-load-percent"), formatPercent(loadPercent, 1));
+    setText(byId("kpi-load-daily"), formatKwh(loadDaily));
+    setText(
+      byId("kpi-load-peak"),
+      loadPeak === null ? "\u2014" : `${formatNumber(loadPeak / 1000, 2)} kW`,
+    );
+    const loadBadge = byId("kpi-load-badge");
+    setText(loadBadge, formatPercent(loadPercent, 1));
 
-    setText(els.kpiTempValue, temperature === null ? "\u2014" : formatNumber(temperature, 1));
-    setText(els.kpiTempStatus, tempState.label);
-    els.kpiTempStatus.className = tempState.className;
-  }
+    setText(
+      byId("kpi-grid-power"),
+      gridPower === null ? "\u2014" : formatNumber(gridPower, 0),
+    );
+    setText(byId("kpi-grid-voltage"), formatWithUnit(gridVoltage, 1, "V"));
+    setText(byId("kpi-grid-frequency"), formatWithUnit(gridFrequency, 1, "Hz"));
+    const solarShare =
+      latest && (pvPower ?? 0) + (gridPower ?? 0) > 0.5
+        ? ((pvPower ?? 0) / ((pvPower ?? 0) + (gridPower ?? 0))) * 100
+        : null;
+    setText(
+      byId("kpi-grid-share"),
+      solarShare === null ? "\u2014" : `${formatNumber(solarShare, 0)}%`,
+    );
+    const gridBadge = byId("kpi-grid-badge");
+    setText(
+      gridBadge,
+      latest ? (gridPower > 5 || (gridVoltage ?? 0) > 180 ? "Active" : "Standby") : "\u2014",
+    );
+    gridBadge.className = `kpi-badge ${gridPower > 5 ? "is-good" : ""}`;
 
-  function renderFaultBanner() {
-    const rawFault = state.latest?.fault_code;
-    const faultText = rawFault === null || rawFault === undefined ? "" : String(rawFault).trim();
-    const hasFault =
-      faultText !== "" &&
-      faultText !== "0" &&
-      faultText.toLowerCase() !== "null" &&
-      faultText.toLowerCase() !== "none";
+    setText(
+      byId("kpi-inverter-temp"),
+      temperature === null ? "\u2014" : formatNumber(temperature, 1),
+    );
+    setText(byId("kpi-inverter-efficiency"), estimateEfficiency(latest));
+    const fanState =
+      temperature === null
+        ? "\u2014"
+        : temperature >= 45 || (loadPower ?? 0) >= 2000
+          ? "Active"
+          : "Idle";
+    setText(byId("kpi-inverter-fan"), fanState);
+    setText(byId("kpi-inverter-status"), tempInfo.label);
+    const thermalBadge = byId("kpi-inverter-thermal");
+    setText(thermalBadge, tempInfo.label);
+    thermalBadge.className = `kpi-badge ${tempInfo.className}`;
 
-    if (hasFault) {
-      setText(els.faultCode, faultText);
-      els.faultBanner.hidden = false;
-    } else {
-      setText(els.faultCode, "\u2014");
-      els.faultBanner.hidden = true;
-    }
-  }
-
-  function createPowerGradient(context) {
-    const chart = context.chart;
-    const area = chart.chartArea;
-    if (!area) return "rgba(251, 191, 36, 0.12)";
-    const gradient = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
-    gradient.addColorStop(0, "rgba(251, 191, 36, 0.22)");
-    gradient.addColorStop(1, "rgba(251, 191, 36, 0.01)");
-    return gradient;
-  }
-
-  function createSocGradient(context) {
-    const chart = context.chart;
-    const area = chart.chartArea;
-    if (!area) return "rgba(52, 211, 153, 0.12)";
-    const gradient = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
-    gradient.addColorStop(0, "rgba(52, 211, 153, 0.2)");
-    gradient.addColorStop(1, "rgba(52, 211, 153, 0.01)");
-    return gradient;
-  }
-
-  function baseChartOptions() {
-    return {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: "index", intersect: false },
-      animation: { duration: 350 },
-      layout: { padding: { top: 4, right: 4, left: 0, bottom: 0 } },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          backgroundColor: "rgba(8, 17, 25, 0.96)",
-          borderColor: "rgba(148, 163, 184, 0.22)",
-          borderWidth: 1,
-          padding: 12,
-          cornerRadius: 10,
-          titleColor: "#e8f2f6",
-          bodyColor: "#c0d1dc",
-          titleFont: { family: '"Manrope", sans-serif', size: 12, weight: "700" },
-          bodyFont: { family: '"JetBrains Mono", monospace', size: 12, weight: "500" },
-          bodySpacing: 5,
-          displayColors: true,
-          boxWidth: 8,
-          boxHeight: 8,
-          boxPadding: 4,
-        },
-      },
-      scales: {
-        x: {
-          grid: { display: false },
-          border: { display: false },
-          ticks: {
-            autoSkip: true,
-            maxRotation: 0,
-            padding: 8,
-            color: "#7f97a6",
-            font: { size: 11 },
-            callback(value) {
-              const rawLabel = this.getLabelForValue(value);
-              const date = new Date(rawLabel);
-              return Number.isFinite(date.getTime())
-                ? axisTimeFormatter.format(date)
-                : rawLabel;
-            },
-          },
-        },
-      },
-    };
-  }
-
-  function formatAxisWatts(value) {
-    const parsed = Number(value);
-    if (!Number.isFinite(parsed)) return "";
-    if (Math.abs(parsed) >= 1000) {
-      const kw = parsed / 1000;
-      return `${formatNumber(kw, Number.isInteger(kw * 10) ? 1 : 2)} kW`;
-    }
-    return `${formatNumber(parsed, 0)} W`;
-  }
-
-  function initCharts() {
-    if (!window.Chart) {
-      els.powerEmpty.querySelector("strong").textContent = "Chart library unavailable";
-      els.powerEmpty.querySelector("span").textContent =
-        "Check your network connection and reload the page.";
-      els.batteryEmpty.querySelector("strong").textContent = "Chart library unavailable";
-      els.batteryEmpty.querySelector("span").textContent =
-        "Check your network connection and reload the page.";
-      return;
-    }
-
-    const Chart = window.Chart;
-    Chart.defaults.font.family = '"Manrope", ui-sans-serif, system-ui, sans-serif';
-    Chart.defaults.font.size = 11;
-    Chart.defaults.color = "#839baa";
-    Chart.defaults.borderColor = "rgba(148, 163, 184, 0.08)";
-
-    const sharedOptions = baseChartOptions();
-
-    state.charts.power = new Chart(els.powerChart.getContext("2d"), {
-      type: "line",
-      data: {
-        labels: [],
-        datasets: [
-          {
-            label: "PV",
-            data: [],
-            borderColor: "#fbbf24",
-            backgroundColor: createPowerGradient,
-            fill: true,
-            tension: 0.35,
-            borderWidth: 2,
-            pointRadius: 0,
-            pointHoverRadius: 4,
-            pointHoverBorderWidth: 2,
-            pointHoverBorderColor: "#0a1620",
-            pointHoverBackgroundColor: "#fbbf24",
-            pointBackgroundColor: "#fbbf24",
-            pointBorderColor: "#0a1620",
-            unit: "W",
-            decimals: 0,
-          },
-          {
-            label: "Grid",
-            data: [],
-            borderColor: "#38bdf8",
-            backgroundColor: "transparent",
-            fill: false,
-            tension: 0.35,
-            borderWidth: 2,
-            pointRadius: 0,
-            pointHoverRadius: 4,
-            pointHoverBorderWidth: 2,
-            pointHoverBorderColor: "#0a1620",
-            pointHoverBackgroundColor: "#38bdf8",
-            pointBackgroundColor: "#38bdf8",
-            pointBorderColor: "#0a1620",
-            unit: "W",
-            decimals: 0,
-          },
-          {
-            label: "Load",
-            data: [],
-            borderColor: "#a78bfa",
-            backgroundColor: "transparent",
-            fill: false,
-            tension: 0.35,
-            borderWidth: 2,
-            pointRadius: 0,
-            pointHoverRadius: 4,
-            pointHoverBorderWidth: 2,
-            pointHoverBorderColor: "#0a1620",
-            pointHoverBackgroundColor: "#a78bfa",
-            pointBackgroundColor: "#a78bfa",
-            pointBorderColor: "#0a1620",
-            unit: "W",
-            decimals: 0,
-          },
-        ],
-      },
-      options: {
-        ...sharedOptions,
-        plugins: {
-          ...sharedOptions.plugins,
-          tooltip: {
-            ...sharedOptions.plugins.tooltip,
-            callbacks: {
-              title(items) {
-                if (!items.length) return "";
-                const date = new Date(items[0].label);
-                return Number.isFinite(date.getTime())
-                  ? tooltipTimeFormatter.format(date)
-                  : items[0].label;
-              },
-              label(context) {
-                const dataset = context.dataset;
-                return ` ${dataset.label}: ${formatNumber(
-                  context.parsed.y,
-                  dataset.decimals,
-                )} ${dataset.unit}`;
-              },
-            },
-          },
-        },
-        scales: {
-          ...sharedOptions.scales,
-          x: {
-            ...sharedOptions.scales.x,
-            ticks: { ...sharedOptions.scales.x.ticks, maxTicksLimit: 7 },
-          },
-          y: {
-            beginAtZero: true,
-            grace: "8%",
-            border: { display: false },
-            grid: { color: "rgba(148, 163, 184, 0.08)", drawTicks: false },
-            ticks: {
-              maxTicksLimit: 6,
-              padding: 8,
-              color: "#7f97a6",
-              font: { size: 11 },
-              callback(value) {
-                return formatAxisWatts(value);
-              },
-            },
-          },
-        },
-      },
-    });
-
-    state.charts.battery = new Chart(els.batteryChart.getContext("2d"), {
-      type: "line",
-      data: {
-        labels: [],
-        datasets: [
-          {
-            label: "SOC",
-            data: [],
-            borderColor: "#34d399",
-            backgroundColor: createSocGradient,
-            fill: true,
-            tension: 0.35,
-            borderWidth: 2,
-            pointRadius: 0,
-            pointHoverRadius: 4,
-            pointHoverBorderWidth: 2,
-            pointHoverBorderColor: "#0a1620",
-            pointHoverBackgroundColor: "#34d399",
-            pointBackgroundColor: "#34d399",
-            pointBorderColor: "#0a1620",
-            yAxisID: "y",
-            unit: "%",
-            decimals: 1,
-          },
-          {
-            label: "Voltage",
-            data: [],
-            borderColor: "#fb7185",
-            backgroundColor: "transparent",
-            fill: false,
-            tension: 0.35,
-            borderWidth: 2,
-            pointRadius: 0,
-            pointHoverRadius: 4,
-            pointHoverBorderWidth: 2,
-            pointHoverBorderColor: "#0a1620",
-            pointHoverBackgroundColor: "#fb7185",
-            pointBackgroundColor: "#fb7185",
-            pointBorderColor: "#0a1620",
-            yAxisID: "y1",
-            unit: "V",
-            decimals: 2,
-          },
-        ],
-      },
-      options: {
-        ...sharedOptions,
-        plugins: {
-          ...sharedOptions.plugins,
-          tooltip: {
-            ...sharedOptions.plugins.tooltip,
-            callbacks: {
-              title(items) {
-                if (!items.length) return "";
-                const date = new Date(items[0].label);
-                return Number.isFinite(date.getTime())
-                  ? tooltipTimeFormatter.format(date)
-                  : items[0].label;
-              },
-              label(context) {
-                const dataset = context.dataset;
-                return ` ${dataset.label}: ${formatNumber(
-                  context.parsed.y,
-                  dataset.decimals,
-                )} ${dataset.unit}`;
-              },
-            },
-          },
-        },
-        scales: {
-          ...sharedOptions.scales,
-          x: {
-            ...sharedOptions.scales.x,
-            ticks: { ...sharedOptions.scales.x.ticks, maxTicksLimit: 6 },
-          },
-          y: {
-            min: 0,
-            max: 100,
-            position: "left",
-            border: { display: false },
-            grid: { color: "rgba(148, 163, 184, 0.08)", drawTicks: false },
-            ticks: {
-              stepSize: 25,
-              padding: 8,
-              color: "#7f97a6",
-              font: { size: 11 },
-              callback(value) {
-                return `${Math.round(Number(value))}%`;
-              },
-            },
-          },
-          y1: {
-            beginAtZero: false,
-            grace: "12%",
-            position: "right",
-            border: { display: false },
-            grid: { drawOnChartArea: false, drawTicks: false },
-            ticks: {
-              maxTicksLimit: 6,
-              padding: 8,
-              color: "#7f97a6",
-              font: { size: 11 },
-              callback(value) {
-                return `${formatNumber(value, 1)} V`;
-              },
-            },
-          },
-        },
-      },
-    });
-
-    state.chartsAvailable = true;
-  }
-
-  function updateSeries(chart, labels, seriesList) {
-    if (!chart) return;
-    const hadData = Array.isArray(chart.data.labels) && chart.data.labels.length > 0;
-    const pointRadius = labels.length > 0 && labels.length <= 2 ? 3 : 0;
-    chart.data.labels = labels;
-    seriesList.forEach((values, index) => {
-      const dataset = chart.data.datasets[index];
-      if (!dataset) return;
-      dataset.data = values;
-      dataset.pointRadius = pointRadius;
-    });
-    chart.update(hadData ? "none" : undefined);
-  }
-
-  function renderCharts() {
-    if (!state.chartsAvailable) {
-      els.powerEmpty.hidden = false;
-      els.batteryEmpty.hidden = false;
-      return;
-    }
-
-    const rows = state.readings;
-    const labels = rows.map((reading) => new Date(reading._time).toISOString());
-    const hasRows = rows.length > 0;
-
-    els.powerEmpty.hidden = hasRows;
-    els.batteryEmpty.hidden = hasRows;
-
-    updateSeries(state.charts.power, labels, [
-      rows.map((reading) => toNumber(reading.pv_power_w)),
-      rows.map((reading) => toNumber(reading.grid_power_w)),
-      rows.map((reading) => toNumber(reading.load_power_w)),
-    ]);
-
-    updateSeries(state.charts.battery, labels, [
-      rows.map((reading) => toNumber(reading.battery_soc_pct)),
-      rows.map((reading) => toNumber(reading.battery_voltage_v)),
-    ]);
+    const sparkRows = rows.slice(-20);
+    renderSparkline(
+      "spark-pv",
+      sparkRows.map((row) => row.pv_w),
+    );
+    renderSparkline(
+      "spark-grid",
+      sparkRows.map((row) => row.grid_w),
+    );
+    renderLoadBars(rows);
   }
 
   function readingRowHtml(reading) {
     const date = new Date(reading._time);
-    const id = idKey(reading);
+    const id = readingId(reading);
     const isNew = state.highlightId !== null && String(state.highlightId) === id;
     const rawMode =
-      reading.inverter_mode === null || reading.inverter_mode === undefined
+      reading.work_mode === null || reading.work_mode === undefined
         ? ""
-        : String(reading.inverter_mode).trim().toUpperCase();
+        : String(reading.work_mode).trim().toUpperCase();
     const modeHtml = rawMode
-      ? `<span class="mode-pill" data-mode="${escapeHtml(rawMode)}">${escapeHtml(rawMode)}</span>`
+      ? `<span class="mode-pill-cell" data-mode="${escapeHtml(rawMode)}">${escapeHtml(rawMode)}</span>`
       : `<span class="fault-none">\u2014</span>`;
-
-    const rawFault =
-      reading.fault_code === null || reading.fault_code === undefined
-        ? ""
-        : String(reading.fault_code).trim();
-    const hasFault =
-      rawFault !== "" &&
-      rawFault !== "0" &&
-      rawFault.toLowerCase() !== "none" &&
-      rawFault.toLowerCase() !== "null";
-    const faultHtml = hasFault
-      ? `<span class="fault-tag">${escapeHtml(rawFault)}</span>`
-      : `<span class="fault-none">None</span>`;
-
-    const voltage = toNumber(reading.battery_voltage_v);
-    const current = describeBatteryCurrent(reading.battery_current_a);
-    const currentSub = current.shortFlow
-      ? `<span class="cell-sub ${current.className}">${escapeHtml(current.text)} ${escapeHtml(current.shortFlow)}</span>`
-      : "";
-    const temperature = toNumber(reading.inverter_temp_c);
-    const pvPower = toNumber(reading.pv_power_w);
-    const gridPower = toNumber(reading.grid_power_w);
-    const loadPower = toNumber(reading.load_power_w);
-    const soc = toNumber(reading.battery_soc_pct);
-
+    const voltage = toNumber(reading.battery_v);
+    const current = describeBatteryCurrent(reading.battery_a);
+    const currentSub = current.flow !== "idle"
+      ? `<span class="cell-sub ${current.className}">${escapeHtml(current.text)} ${escapeHtml(current.flow)}</span>`
+      : `<span class="cell-sub ${current.className}">${escapeHtml(current.text)}</span>`;
+    const temperature = toNumber(reading.inverter_temp);
+    const batteryTemperature = toNumber(reading.battery_temp);
+    const pvPower = toNumber(reading.pv_w);
+    const gridPower = toNumber(reading.grid_w);
+    const loadPower = toNumber(reading.load_w);
+    const soc = toNumber(reading.battery_soc);
     return `<tr${isNew ? ' class="is-new"' : ""}>
       <td><time datetime="${escapeHtml(reading.recorded_at)}" title="${escapeHtml(fullTimeFormatter.format(date))}"><span class="cell-time">${escapeHtml(tableTimeFormatter.format(date))}</span><span class="cell-date">${escapeHtml(tableDateFormatter.format(date))}</span></time></td>
       <td>${modeHtml}</td>
@@ -892,17 +1017,19 @@
       <td class="num"><span class="cell-main">${voltage === null ? "\u2014" : `${formatNumber(voltage, 1)} V`}</span>${currentSub}</td>
       <td class="num">${soc === null ? "\u2014" : `${formatNumber(soc, 1)}%`}</td>
       <td class="num">${temperature === null ? "\u2014" : `${formatNumber(temperature, 1)}\u00b0`}</td>
-      <td>${faultHtml}</td>
+      <td class="num">${batteryTemperature === null ? "\u2014" : `${formatNumber(batteryTemperature, 1)}\u00b0`}</td>
     </tr>`;
   }
 
   function renderTable() {
-    const recentLimit = Math.max(1, Number(config.recentRows) || 10);
-    const rows = [...state.readings]
+    const limit = Math.max(1, Number(config.recentRows) || 10);
+    const rows = [...state.recent.rows]
       .sort((left, right) => right._time - left._time)
-      .slice(0, recentLimit);
+      .slice(0, limit);
     if (!rows.length && state.latest) rows.push(state.latest);
-
+    const count = state.recent.rows.length;
+    const label = `${formatNumber(count, 0)} snapshot${count === 1 ? "" : "s"} in last 24 h`;
+    setText(els.tableCount, label);
     if (!rows.length) {
       els.readingsBody.innerHTML =
         '<tr><td colspan="9" class="table-empty">No telemetry snapshots yet. The first poll will appear here.</td></tr>';
@@ -911,13 +1038,509 @@
     els.readingsBody.innerHTML = rows.map(readingRowHtml).join("");
   }
 
+  function buildAlerts() {
+    const alerts = [];
+    const latest = state.latest;
+    if (!latest) {
+      alerts.push({
+        key: "no-data",
+        severity: "info",
+        title: "Waiting for telemetry",
+        detail: "No snapshot has been received from Tumcapp yet.",
+      });
+      return alerts;
+    }
+    if (isFaultMode(latest)) {
+      alerts.push({
+        key: "fault",
+        severity: "danger",
+        title: "Inverter fault mode reported",
+        detail: "Work mode is F. Check the inverter display.",
+      });
+    }
+    const status = getStatus();
+    if (status.key === "offline") {
+      alerts.push({
+        key: "offline",
+        severity: "danger",
+        title: "Telemetry offline",
+        detail: "No fresh cloud snapshot has arrived recently.",
+      });
+    } else if (status.key === "stale") {
+      alerts.push({
+        key: "stale",
+        severity: "warning",
+        title: "Telemetry is stale",
+        detail: "The latest snapshot is older than the live threshold.",
+      });
+    }
+    const soc = toNumber(latest.battery_soc);
+    if (soc !== null && soc < 20) {
+      alerts.push({
+        key: "low-battery",
+        severity: "warning",
+        title: "Battery state of charge is low",
+        detail: `Battery is at ${formatNumber(soc, 1)}% SOC.`,
+      });
+    }
+    const temperature = toNumber(latest.inverter_temp);
+    if (temperature !== null && temperature >= 70) {
+      alerts.push({
+        key: "temp-hot",
+        severity: "danger",
+        title: "Inverter temperature is high",
+        detail: `Inverter temperature is ${formatNumber(temperature, 1)}\u00b0C.`,
+      });
+    } else if (temperature !== null && temperature >= 55) {
+      alerts.push({
+        key: "temp-warm",
+        severity: "warning",
+        title: "Inverter is running warm",
+        detail: `Inverter temperature is ${formatNumber(temperature, 1)}\u00b0C.`,
+      });
+    }
+    return alerts;
+  }
+
+  function alertItemHtml(alert) {
+    const icon = alert.severity === "danger" ? "#icon-alert" : alert.severity === "warning" ? "#icon-alert" : "#icon-activity";
+    return `<div class="alert-item is-${escapeHtml(alert.severity)}">
+      <svg class="icon" aria-hidden="true"><use href="${icon}"></use></svg>
+      <div class="alert-item-copy">
+        <strong>${escapeHtml(alert.title)}</strong>
+        <span>${escapeHtml(alert.detail)}</span>
+      </div>
+    </div>`;
+  }
+
+  function syncBrowserNotifications(alerts) {
+    const important = alerts.filter(
+      (alert) => alert.severity === "danger" || alert.severity === "warning",
+    );
+    const signature = important.map((alert) => alert.key).join("|");
+    if (
+      state.settings.notificationsEnabled &&
+      signature &&
+      signature !== state.lastNotifiedSignature &&
+      "Notification" in window &&
+      window.Notification.permission === "granted"
+    ) {
+      try {
+        new window.Notification(`Veyron Solar Monitor: ${important[0].title}`, {
+          body: important[0].detail,
+          icon: "icons/icon-192.png",
+          tag: "inverter-alert",
+        });
+      } catch (_) {}
+    }
+    state.lastNotifiedSignature = signature;
+  }
+
+  function renderAlerts() {
+    state.alerts = buildAlerts();
+    const count = state.alerts.length;
+    setText(els.notificationCount, String(count));
+    els.notificationCount.hidden = count === 0;
+    els.notificationsEmpty.hidden = count > 0;
+    els.notificationsList.innerHTML = state.alerts.map(alertItemHtml).join("");
+    syncBrowserNotifications(state.alerts);
+  }
+
+  function renderFaultBanner() {
+    const hasFault = isFaultMode(state.latest);
+    if (hasFault) {
+      setText(els.faultCode, "F");
+      els.faultBanner.hidden = false;
+    } else {
+      setText(els.faultCode, "\u2014");
+      els.faultBanner.hidden = true;
+    }
+  }
+
+  function renderChartHeader() {
+    const timeframe = TIMEFRAMES[state.timeframe] || TIMEFRAMES["24h"];
+    setText(els.historyWindow, `(${timeframe.chartLabel})`);
+    setText(
+      els.historySubtitle,
+      `${timeframe.subtitle} \u00b7 Asia/Karachi (PKT)`,
+    );
+    setText(els.historyRange, timeframe.title);
+    const points = state.history.rows.length;
+    setText(
+      els.historyPoints,
+      `${formatNumber(points, 0)} point${points === 1 ? "" : "s"}`,
+    );
+    document.querySelectorAll(".timeframe-button").forEach((button) => {
+      const active = button.getAttribute("data-timeframe") === state.timeframe;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  function downsampleRows(rows, maxPoints = 420) {
+    if (rows.length <= maxPoints) return rows;
+    const bucketSize = Math.ceil(rows.length / maxPoints);
+    const output = [];
+    for (let index = 0; index < rows.length; index += bucketSize) {
+      const bucket = rows.slice(index, index + bucketSize);
+      const sample = { ...bucket[Math.floor(bucket.length / 2)] };
+      for (const field of [
+        "pv_w",
+        "grid_w",
+        "load_w",
+        "battery_soc",
+      ]) {
+        const numbers = bucket
+          .map((row) => toNumber(row[field]))
+          .filter((value) => value !== null);
+        sample[field] = numbers.length
+          ? numbers.reduce((sum, value) => sum + value, 0) / numbers.length
+          : null;
+      }
+      output.push(sample);
+    }
+    return output;
+  }
+
+  function applyChartTheme() {
+    const chart = state.chart;
+    if (!chart) return;
+    const pv = cssVar("--pv", "#f59e0b");
+    const grid = cssVar("--grid", "#3b82f6");
+    const load = cssVar("--load", "#a855f7");
+    const battery = cssVar("--battery", "#06b6d4");
+    const text = cssVar("--text-soft", "#aab8ca");
+    const muted = cssVar("--muted", "#73859c");
+    const gridColor = cssVar("--chart-grid", "rgba(148, 163, 184, 0.09)");
+    const tooltipBg = cssVar("--tooltip-bg", "#0d1420");
+    const tooltipBorder = cssVar("--tooltip-border", "#29394d");
+    const textColor = cssVar("--text", "#e6edf7");
+
+    const colors = [pv, load, grid, battery];
+    chart.data.datasets.forEach((dataset, index) => {
+      const color = colors[index];
+      if (!color) return;
+      dataset.borderColor = color;
+      dataset.backgroundColor = chartAreaFill;
+      dataset.pointHoverBackgroundColor = color;
+      dataset.pointHoverBorderColor = textColor;
+    });
+    chart.options.scales.x.ticks.color = muted;
+    chart.options.scales.y.ticks.color = muted;
+    chart.options.scales.y.grid.color = gridColor;
+    chart.options.scales.y1.ticks.color = muted;
+    chart.options.plugins.tooltip.backgroundColor = tooltipBg;
+    chart.options.plugins.tooltip.borderColor = tooltipBorder;
+    chart.options.plugins.tooltip.titleColor = textColor;
+    chart.options.plugins.tooltip.bodyColor = text;
+    chart.update("none");
+  }
+
+  function initChart() {
+    if (!window.Chart) {
+      const empty = els.historyEmpty;
+      empty.hidden = false;
+      empty.querySelector("strong").textContent = "Chart library unavailable";
+      empty.querySelector("span").textContent =
+        "Check your network connection and reload the page.";
+      return;
+    }
+    const Chart = window.Chart;
+    Chart.defaults.font.family = '"Manrope", ui-sans-serif, system-ui, sans-serif';
+    Chart.defaults.font.size = 11;
+
+    const crosshairPlugin = {
+      id: "crosshair",
+      afterDatasetsDraw(chart) {
+        const active = chart.tooltip?.getActiveElements?.();
+        if (!active || !active.length) return;
+        const x = active[0].element.x;
+        const { top, bottom } = chart.chartArea;
+        const context = chart.ctx;
+        context.save();
+        context.beginPath();
+        context.setLineDash([4, 4]);
+        context.lineWidth = 1;
+        context.strokeStyle = cssVar("--border-strong", "rgba(148,163,184,0.3)");
+        context.moveTo(x, top);
+        context.lineTo(x, bottom);
+        context.stroke();
+        context.restore();
+      },
+    };
+    Chart.register(crosshairPlugin);
+
+    const lineGlowPlugin = {
+      id: "lineGlow",
+      beforeDatasetDraw(chart, args) {
+        const dataset = chart.data.datasets[args.index];
+        if (!dataset) return;
+        const context = chart.ctx;
+        context.save();
+        context.shadowColor = hexToRgba(dataset.borderColor, 0.42);
+        context.shadowBlur = 9;
+        context.shadowOffsetX = 0;
+        context.shadowOffsetY = 0;
+      },
+      afterDatasetDraw(chart) {
+        chart.ctx.restore();
+      },
+    };
+    Chart.register(lineGlowPlugin);
+
+    const pv = cssVar("--pv", "#f59e0b");
+    const grid = cssVar("--grid", "#3b82f6");
+    const load = cssVar("--load", "#a855f7");
+    const battery = cssVar("--battery", "#06b6d4");
+    const tooltipBg = cssVar("--tooltip-bg", "#0d1420");
+    const tooltipBorder = cssVar("--tooltip-border", "#29394d");
+    const text = cssVar("--text", "#e6edf7");
+    const textSoft = cssVar("--text-soft", "#aab8ca");
+    const muted = cssVar("--muted", "#73859c");
+    const gridColor = cssVar("--chart-grid", "rgba(148, 163, 184, 0.09)");
+
+    function axisLabel(value) {
+      const date = new Date(value);
+      if (!Number.isFinite(date.getTime())) return value;
+      return ["7d", "30d"].includes(state.timeframe)
+        ? axisDateFormatter.format(date)
+        : axisTimeFormatter.format(date);
+    }
+
+    function formatAxisWatts(value) {
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed)) return "";
+      if (Math.abs(parsed) >= 1000) {
+        const kw = parsed / 1000;
+        return `${formatNumber(kw, Number.isInteger(kw * 10) ? 1 : 2)} kW`;
+      }
+      return `${formatNumber(parsed, 0)} W`;
+    }
+
+    state.chart = new Chart(els.historyChart.getContext("2d"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          {
+            label: "PV",
+            data: [],
+            borderColor: pv,
+            backgroundColor: chartAreaFill,
+            fill: true,
+            tension: 0.4,
+            cubicInterpolationMode: "monotone",
+            borderWidth: 2.2,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            pointHoverBorderWidth: 2,
+            pointHoverBorderColor: text,
+            pointHoverBackgroundColor: pv,
+            yAxisID: "y",
+            unit: "W",
+            digits: 0,
+            spanGaps: true,
+          },
+          {
+            label: "Load",
+            data: [],
+            borderColor: load,
+            backgroundColor: chartAreaFill,
+            fill: true,
+            tension: 0.4,
+            cubicInterpolationMode: "monotone",
+            borderWidth: 2.2,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            pointHoverBorderWidth: 2,
+            pointHoverBorderColor: text,
+            pointHoverBackgroundColor: load,
+            yAxisID: "y",
+            unit: "W",
+            digits: 0,
+            spanGaps: true,
+          },
+          {
+            label: "Grid",
+            data: [],
+            borderColor: grid,
+            backgroundColor: chartAreaFill,
+            fill: true,
+            tension: 0.4,
+            cubicInterpolationMode: "monotone",
+            borderWidth: 2,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            pointHoverBorderWidth: 2,
+            pointHoverBorderColor: text,
+            pointHoverBackgroundColor: grid,
+            yAxisID: "y",
+            unit: "W",
+            digits: 0,
+            spanGaps: true,
+          },
+          {
+            label: "Battery",
+            data: [],
+            borderColor: battery,
+            backgroundColor: chartAreaFill,
+            fill: true,
+            tension: 0.4,
+            cubicInterpolationMode: "monotone",
+            borderWidth: 2.2,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            pointHoverBorderWidth: 2,
+            pointHoverBorderColor: text,
+            pointHoverBackgroundColor: battery,
+            yAxisID: "y1",
+            unit: "%",
+            digits: 1,
+            spanGaps: true,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        animation: { duration: 420, easing: "easeOutQuart" },
+        layout: { padding: { top: 10, right: 4, left: 0, bottom: 0 } },
+        elements: {
+          line: { borderCapStyle: "round", borderJoinStyle: "round" },
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: tooltipBg,
+            borderColor: tooltipBorder,
+            borderWidth: 1,
+            padding: 11,
+            cornerRadius: 9,
+            caretPadding: 8,
+            titleColor: text,
+            bodyColor: textSoft,
+            titleFont: { family: '"Manrope", sans-serif', size: 12, weight: "700" },
+            bodyFont: {
+              family: '"JetBrains Mono", monospace',
+              size: 11,
+              weight: "500",
+            },
+            titleMarginBottom: 6,
+            bodySpacing: 5,
+            displayColors: true,
+            boxWidth: 8,
+            boxHeight: 8,
+            boxPadding: 4,
+            callbacks: {
+              title(items) {
+                if (!items.length) return "";
+                const date = new Date(items[0].label);
+                return Number.isFinite(date.getTime())
+                  ? tooltipTimeFormatter.format(date)
+                  : String(items[0].label);
+              },
+              label(context) {
+                const dataset = context.dataset;
+                if (context.parsed.y === null || context.parsed.y === undefined) {
+                  return ` ${dataset.label}: \u2014`;
+                }
+                return ` ${dataset.label}: ${formatNumber(
+                  context.parsed.y,
+                  dataset.digits,
+                )} ${dataset.unit}`;
+              },
+            },
+          },
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            border: { display: false },
+            ticks: {
+              autoSkip: true,
+              maxRotation: 0,
+              maxTicksLimit: window.innerWidth <= 600 ? 4 : 7,
+              padding: 8,
+              color: muted,
+              font: { size: 10.5 },
+              callback(value) {
+                return axisLabel(this.getLabelForValue(value));
+              },
+            },
+          },
+          y: {
+            beginAtZero: true,
+            grace: "8%",
+            border: { display: false },
+            grid: { color: gridColor, drawTicks: false, lineWidth: 1 },
+            ticks: {
+              maxTicksLimit: 5,
+              padding: 8,
+              color: muted,
+              font: { size: 10.5 },
+              callback(value) {
+                return formatAxisWatts(value);
+              },
+            },
+          },
+          y1: {
+            min: 0,
+            max: 100,
+            position: "right",
+            border: { display: false },
+            grid: { drawOnChartArea: false, drawTicks: false },
+            ticks: {
+              stepSize: 25,
+              padding: 6,
+              color: muted,
+              font: { size: 10.5 },
+              callback(value) {
+                return `${Math.round(Number(value))}%`;
+              },
+            },
+          },
+        },
+      },
+    });
+    state.chartsAvailable = true;
+    applyChartTheme();
+  }
+
+  function renderCharts() {
+    renderChartHeader();
+    const rows = state.history.rows;
+    if (!state.chartsAvailable || !state.chart) {
+      els.historyEmpty.hidden = false;
+      return;
+    }
+    els.historyEmpty.hidden = rows.length > 0;
+    const sampled = downsampleRows(rows, 420);
+    const labels = sampled.map((row) => new Date(row._time).toISOString());
+    const series = [
+      sampled.map((row) => toNumber(row.pv_w)),
+      sampled.map((row) => toNumber(row.load_w)),
+      sampled.map((row) => toNumber(row.grid_w)),
+      sampled.map((row) => toNumber(row.battery_soc)),
+    ];
+    const previousLabels = state.chart.data.labels || [];
+    state.chart.data.labels = labels;
+    series.forEach((values, index) => {
+      const dataset = state.chart.data.datasets[index];
+      if (dataset) dataset.data = values;
+    });
+    state.chart.update(previousLabels.length ? "none" : undefined);
+  }
+
   function renderAll() {
-    renderFreshness();
-    renderMode();
+    renderHeaderStatus();
+    renderFlow(state.latest);
     renderKpis();
     renderFaultBanner();
     renderCharts();
     renderTable();
+    renderAlerts();
+    updateSyncButton();
   }
 
   function setRealtimeStatus(status) {
@@ -927,7 +1550,6 @@
     els.realtimePill.dataset.state = key;
     els.realtimePill.title = view.title;
     setText(els.realtimeText, view.pill);
-    setText(els.realtimeState, view.ribbon);
   }
 
   function showError(message) {
@@ -939,115 +1561,159 @@
     els.errorBanner.hidden = true;
   }
 
-  function setRefreshLoading(loading) {
-    els.refreshButton.disabled = loading;
-    els.refreshButton.classList.toggle("is-loading", loading);
-    els.refreshButton.setAttribute("aria-busy", loading ? "true" : "false");
+  async function fetchLatest() {
+    const { data, error } = await state.supabase
+      .from("latest_inverter_status")
+      .select(LATEST_COLUMNS)
+      .limit(1);
+    if (error) throw error;
+    return normalizeReading(data?.[0]);
   }
 
-  async function refreshAll(manual = false) {
+  async function fetchRows(cutoffMs, maxRows) {
+    const pageSize = 1000;
+    const limit = Math.max(1, Number(maxRows) || 6000);
+    const collected = [];
+    let offset = 0;
+    while (collected.length < limit) {
+      const remaining = limit - collected.length;
+      const pageEnd = offset + Math.min(pageSize, remaining) - 1;
+      const { data, error } = await state.supabase
+        .from("inverter_telemetry")
+        .select(TELEMETRY_COLUMNS)
+        .gte("recorded_at", new Date(cutoffMs).toISOString())
+        .order("recorded_at", { ascending: false })
+        .range(offset, pageEnd);
+      if (error) throw error;
+      const rows = data || [];
+      collected.push(...rows);
+      if (rows.length < pageEnd - offset + 1) break;
+      offset += rows.length;
+    }
+    return collected.slice(0, limit);
+  }
+
+  async function refreshLive(manual = false) {
     if (!state.supabase) return;
     if (state.refreshInFlight) {
       state.refreshQueued = true;
       state.manualQueued = state.manualQueued || manual;
       return;
     }
-
     state.refreshInFlight = true;
-    setRefreshLoading(manual);
-
+    els.syncButton.classList.toggle("is-loading", false);
     try {
-      const cutoffIso = new Date(
-        Date.now() - Number(config.historyHours) * 3600 * 1000,
-      ).toISOString();
-      const [latestResult, historyResult] = await Promise.all([
-        state.supabase
-          .from("latest_inverter_status")
-          .select(LATEST_COLUMNS)
-          .limit(1),
-        state.supabase
-          .from("inverter_telemetry")
-          .select(TELEMETRY_COLUMNS)
-          .gte("recorded_at", cutoffIso)
-          .order("recorded_at", { ascending: false })
-          .limit(Math.max(1, Number(config.maxHistoryRows) || 2000)),
+      const now = Date.now();
+      const [latestFromView, recentRows] = await Promise.all([
+        fetchLatest(),
+        fetchRows(now - 24 * 3600000, Math.min(Number(config.maxHistoryRows) || 6000, 1500)),
       ]);
-
-      if (latestResult.error) throw latestResult.error;
-      if (historyResult.error) throw historyResult.error;
-
-      const latestFromView = normalizeReading(latestResult.data?.[0]);
-      const historyRows = (historyResult.data || [])
-        .map(normalizeReading)
-        .filter(Boolean);
-
-      for (const row of historyRows) addReading(row);
-      pruneReadings();
-
-      if (
-        latestFromView &&
-        (!state.latest || latestFromView._time >= state.latest._time)
-      ) {
+      if (latestFromView && (!state.latest || latestFromView._time >= state.latest._time)) {
         state.latest = latestFromView;
-        const serverAge = toNumber(latestFromView.minutes_since_last_update);
+        const serverAge = toNumber(latestFromView.age_minutes);
         const computedAge = (Date.now() - latestFromView._time) / 60000;
         state.latestAge = {
           baseMinutes: serverAge === null ? computedAge : serverAge,
           at: Date.now(),
         };
-      } else if (!state.latest && state.readings.length > 0) {
-        state.latest = state.readings[state.readings.length - 1];
-        state.latestAge = null;
-      } else if (!latestFromView && state.readings.length === 0) {
-        state.latest = null;
+      } else if (!state.latest && recentRows.length > 0) {
+        const last = normalizeReading(recentRows[recentRows.length - 1]);
+        state.latest = last;
         state.latestAge = null;
       }
-
+      replaceStore(
+        state.recent,
+        recentRows,
+        now - 24 * 3600000,
+        Math.min(Number(config.maxHistoryRows) || 6000, 1500),
+      );
+      const historyCutoff = now - (TIMEFRAMES[state.timeframe] || TIMEFRAMES["24h"]).windowMs;
+      for (const row of state.recent.rows) {
+        addToStore(
+          state.history,
+          row,
+          historyCutoff,
+          Number(config.maxHistoryRows) || 6000,
+        );
+      }
       clearError();
       renderAll();
+      if (state.history.rows.length === 0) loadHistory();
     } catch (error) {
       console.error("Telemetry refresh failed:", error);
       showError(
         "Telemetry could not be refreshed from Supabase. Retrying automatically.",
       );
+      renderAlerts();
     } finally {
       state.refreshInFlight = false;
-      setRefreshLoading(false);
       if (state.refreshQueued) {
         const nextManual = state.manualQueued;
         state.refreshQueued = false;
         state.manualQueued = false;
-        refreshAll(nextManual);
+        refreshLive(nextManual);
       }
+    }
+  }
+
+  async function loadHistory() {
+    if (!state.supabase) return;
+    const requestId = ++state.historyRequestId;
+    const timeframe = TIMEFRAMES[state.timeframe] || TIMEFRAMES["24h"];
+    const cutoff = Date.now() - timeframe.windowMs;
+    renderChartHeader();
+    try {
+      const rows = await fetchRows(cutoff, Number(config.maxHistoryRows) || 6000);
+      if (requestId !== state.historyRequestId) return;
+      replaceStore(
+        state.history,
+        rows,
+        cutoff,
+        Number(config.maxHistoryRows) || 6000,
+      );
+      renderCharts();
+    } catch (error) {
+      if (requestId !== state.historyRequestId) return;
+      console.error("History refresh failed:", error);
+      showError("History could not be refreshed from Supabase.");
     }
   }
 
   function handleRealtimeInsert(payload) {
     const incoming = normalizeReading(payload?.new);
     if (!incoming) return;
-    const added = addReading(incoming);
-    if (!added) return;
-    pruneReadings();
-
+    const now = Date.now();
+    const addedRecent = addToStore(
+      state.recent,
+      incoming,
+      now - 24 * 3600000,
+      Math.min(Number(config.maxHistoryRows) || 6000, 1500),
+    );
+    const timeframe = TIMEFRAMES[state.timeframe] || TIMEFRAMES["24h"];
+    const addedHistory = addToStore(
+      state.history,
+      incoming,
+      now - timeframe.windowMs,
+      Number(config.maxHistoryRows) || 6000,
+    );
+    if (!addedRecent && !addedHistory) return;
     if (!state.latest || incoming._time >= state.latest._time) {
       state.latest = incoming;
       state.latestAge = null;
     }
-
-    state.highlightId = idKey(incoming);
+    state.highlightId = readingId(incoming);
     if (state.highlightTimer) window.clearTimeout(state.highlightTimer);
     state.highlightTimer = window.setTimeout(() => {
       state.highlightId = null;
       renderTable();
     }, 2900);
-
     renderAll();
   }
 
   function handleRealtimeStatus(status) {
     if (status === "SUBSCRIBED") {
       setRealtimeStatus("connected");
-      refreshAll();
+      refreshLive();
     } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
       setRealtimeStatus("reconnecting");
     } else if (status === "CLOSED") {
@@ -1070,12 +1736,401 @@
       .subscribe(handleRealtimeStatus);
   }
 
+  function showToast(message, type = "info", duration = 4500) {
+    const toast = document.createElement("div");
+    toast.className = `toast${type === "error" ? " is-error" : type === "warn" ? " is-warn" : ""}`;
+    toast.textContent = message;
+    els.toastRegion.appendChild(toast);
+    window.setTimeout(() => {
+      toast.remove();
+    }, duration);
+  }
+
+  function syncEndpoint() {
+    if (config.syncUrl) return String(config.syncUrl);
+    if (!config.supabaseUrl) return "";
+    return `${String(config.supabaseUrl).replace(/\/+$/, "")}/functions/v1/force-sync`;
+  }
+
+  function updateSyncButton() {
+    const label = els.syncLabel;
+    const button = els.syncButton;
+    const now = Date.now();
+    if (state.syncInFlight) {
+      button.disabled = true;
+      button.classList.add("is-loading");
+      button.classList.remove("is-cooling");
+      setText(label, "Syncing\u2026");
+      return;
+    }
+    button.classList.remove("is-loading");
+    if (state.syncCooldownUntil > now) {
+      const seconds = Math.ceil((state.syncCooldownUntil - now) / 1000);
+      button.disabled = true;
+      button.classList.add("is-cooling");
+      setText(label, `Wait ${seconds}s`);
+      return;
+    }
+    button.disabled = false;
+    button.classList.remove("is-cooling");
+    setText(label, "Sync Now");
+  }
+
+  function startSyncCooldown(seconds) {
+    const cooldown = Math.max(0, Number(seconds) || Number(config.syncCooldownSeconds) || 30);
+    state.syncCooldownUntil = Date.now() + cooldown * 1000;
+    updateSyncButton();
+    if (state.syncTimer) window.clearInterval(state.syncTimer);
+    state.syncTimer = window.setInterval(() => {
+      if (Date.now() >= state.syncCooldownUntil) {
+        window.clearInterval(state.syncTimer);
+        state.syncTimer = null;
+      }
+      updateSyncButton();
+    }, 1000);
+  }
+
+  async function requestSync() {
+    if (!state.supabase || state.syncInFlight || Date.now() < state.syncCooldownUntil) {
+      return;
+    }
+    const endpoint = syncEndpoint();
+    if (!endpoint) {
+      showToast("Sync endpoint is not configured.", "error");
+      return;
+    }
+    state.syncInFlight = true;
+    updateSyncButton();
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 60000);
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: config.supabaseKey,
+        },
+        body: "{}",
+        signal: controller.signal,
+      });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (_) {}
+      if (response.ok && body && body.ok) {
+        const retryAfter = Math.max(
+          1,
+          Number(body.retry_after_seconds) || Number(config.syncCooldownSeconds) || 30,
+        );
+        startSyncCooldown(retryAfter);
+        let detail = "Fresh inverter upload requested.";
+        if (body.snapshot && body.snapshot.recorded_at) {
+          const date = new Date(body.snapshot.recorded_at);
+          if (Number.isFinite(date.getTime())) {
+            detail = body.snapshot.duplicate
+              ? `Sync complete \u2014 cloud snapshot still ${snapshotTimeFormatter.format(date)} PKT.`
+              : `Sync complete \u2014 new snapshot ${snapshotTimeFormatter.format(date)} PKT.`;
+          }
+        }
+        showToast(detail);
+        window.setTimeout(() => refreshLive(), 1200);
+        window.setTimeout(() => refreshLive(), 6000);
+        return;
+      }
+      if (response.status === 429) {
+        startSyncCooldown(
+          Number(body?.retry_after_seconds) || Number(config.syncCooldownSeconds) || 30,
+        );
+        showToast(
+          body?.message || "A sync was requested recently. Please wait before retrying.",
+          "warn",
+          5000,
+        );
+        return;
+      }
+      const message =
+        body?.message || body?.error || `Sync request failed with HTTP ${response.status}.`;
+      showToast(message, "error", 6500);
+    } catch (error) {
+      console.error("Sync request failed:", error);
+      showToast(
+        error && error.name === "AbortError"
+          ? "Sync request timed out while waiting for the cloud. The collector will retry automatically."
+          : "Sync request failed. Check your network connection and try again.",
+        "error",
+        6500,
+      );
+    } finally {
+      window.clearTimeout(timeoutId);
+      state.syncInFlight = false;
+      updateSyncButton();
+    }
+  }
+
+  function applyTheme(theme, persist = true) {
+    const key = THEME_META[theme] ? theme : "dark";
+    state.theme = key;
+    document.documentElement.dataset.theme = key;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", THEME_META[key].themeColor);
+    document.querySelectorAll("[data-theme-option]").forEach((button) => {
+      const active = button.getAttribute("data-theme-option") === key;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    if (els.settingsTheme) els.settingsTheme.value = key;
+    if (persist) {
+      try {
+        localStorage.setItem(STORAGE_THEME, key);
+      } catch (_) {}
+    }
+    applyChartTheme();
+  }
+
+  function loadSettings() {
+    let stored = {};
+    try {
+      stored = JSON.parse(localStorage.getItem(STORAGE_SETTINGS) || "{}") || {};
+    } catch (_) {
+      stored = {};
+    }
+    const capacity = Number(stored.batteryCapacityAh);
+    state.settings = {
+      batteryCapacityAh:
+        Number.isFinite(capacity) && capacity >= 10 && capacity <= 2000
+          ? capacity
+          : DEFAULT_SETTINGS.batteryCapacityAh,
+      notificationsEnabled: Boolean(stored.notificationsEnabled),
+      reduceMotion: Boolean(stored.reduceMotion),
+    };
+    applySettings();
+  }
+
+  function applySettings() {
+    document.documentElement.classList.toggle(
+      "reduce-motion",
+      Boolean(state.settings.reduceMotion),
+    );
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(STORAGE_SETTINGS, JSON.stringify(state.settings));
+    } catch (_) {}
+  }
+
+  function populateSettingsForm() {
+    els.settingsTheme.value = state.theme;
+    els.settingsBatteryCapacity.value = String(state.settings.batteryCapacityAh);
+    els.settingsNotifications.checked = Boolean(state.settings.notificationsEnabled);
+    els.settingsReduceMotion.checked = Boolean(state.settings.reduceMotion);
+    const endpoint = syncEndpoint();
+    setText(els.settingsSyncUrl, endpoint || "Not configured");
+    els.settingsSyncUrl.title = endpoint || "Not configured";
+  }
+
+  function openSettings() {
+    closePopovers();
+    populateSettingsForm();
+    if (typeof els.settingsDialog.showModal === "function") {
+      els.settingsDialog.showModal();
+    } else {
+      els.settingsDialog.setAttribute("open", "");
+    }
+  }
+
+  function closeSettings() {
+    if (typeof els.settingsDialog.close === "function") {
+      els.settingsDialog.close();
+    } else {
+      els.settingsDialog.removeAttribute("open");
+    }
+  }
+
+  async function submitSettings() {
+    const capacity = Number(els.settingsBatteryCapacity.value);
+    const next = {
+      batteryCapacityAh:
+        Number.isFinite(capacity) && capacity >= 10 && capacity <= 2000
+          ? capacity
+          : DEFAULT_SETTINGS.batteryCapacityAh,
+      notificationsEnabled: els.settingsNotifications.checked,
+      reduceMotion: els.settingsReduceMotion.checked,
+    };
+    if (
+      next.notificationsEnabled &&
+      !state.settings.notificationsEnabled &&
+      "Notification" in window &&
+      window.Notification.permission === "default"
+    ) {
+      try {
+        const permission = await window.Notification.requestPermission();
+        if (permission !== "granted") {
+          next.notificationsEnabled = false;
+          showToast("Browser notifications were not granted; alert popover still works.", "warn");
+        }
+      } catch (_) {
+        next.notificationsEnabled = false;
+      }
+    }
+    state.settings = next;
+    applyTheme(els.settingsTheme.value);
+    applySettings();
+    saveSettings();
+    closeSettings();
+    renderAll();
+  }
+
+  function resetSettings() {
+    state.settings = { ...DEFAULT_SETTINGS };
+    applySettings();
+    saveSettings();
+    applyTheme("dark");
+    populateSettingsForm();
+    renderAll();
+    showToast("Preferences reset to defaults.");
+  }
+
+  function openPopover(popover, button) {
+    const isOpen = !popover.hidden;
+    closePopovers();
+    if (isOpen) return;
+    popover.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    const rect = button.getBoundingClientRect();
+    const top = Math.min(rect.bottom + 8, window.innerHeight - 240);
+    const right = Math.max(10, window.innerWidth - rect.right);
+    popover.style.top = `${Math.max(8, top)}px`;
+    popover.style.right = `${right}px`;
+  }
+
+  function closePopovers() {
+    els.themePopover.hidden = true;
+    els.notificationsPopover.hidden = true;
+    els.themeButton.setAttribute("aria-expanded", "false");
+    els.notificationsButton.setAttribute("aria-expanded", "false");
+  }
+
+  function setTimeframe(timeframe) {
+    if (!TIMEFRAMES[timeframe] || timeframe === state.timeframe) return;
+    state.timeframe = timeframe;
+    const cutoff = Date.now() - TIMEFRAMES[timeframe].windowMs;
+    pruneStore(state.history, cutoff, Number(config.maxHistoryRows) || 6000);
+    renderChartHeader();
+    renderCharts();
+    renderTable();
+    loadHistory();
+  }
+
+  function focusKpi(targetId) {
+    const target = document.getElementById(targetId);
+    if (!target) return;
+    target.scrollIntoView({
+      behavior: state.settings.reduceMotion ? "auto" : "smooth",
+      block: "center",
+    });
+    target.classList.remove("is-flash");
+    void target.offsetWidth;
+    target.classList.add("is-flash");
+    window.setTimeout(() => target.classList.remove("is-flash"), 1100);
+  }
+
+  function bindEvents() {
+    els.syncButton.addEventListener("click", requestSync);
+    els.errorRetry.addEventListener("click", () => {
+      refreshLive(true);
+      if (state.history.rows.length === 0) loadHistory();
+    });
+
+    els.timeframeControl.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-timeframe]");
+      if (!button) return;
+      setTimeframe(button.getAttribute("data-timeframe"));
+    });
+
+    els.themeButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openPopover(els.themePopover, els.themeButton);
+    });
+
+    els.themeOptions.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-theme-option]");
+      if (!button) return;
+      applyTheme(button.getAttribute("data-theme-option"));
+      closePopovers();
+    });
+
+    els.notificationsButton.addEventListener("click", (event) => {
+      event.stopPropagation();
+      renderAlerts();
+      openPopover(els.notificationsPopover, els.notificationsButton);
+    });
+    els.notificationsClose.addEventListener("click", closePopovers);
+
+    els.settingsButton.addEventListener("click", openSettings);
+    els.settingsClose.addEventListener("click", closeSettings);
+    els.settingsCancel.addEventListener("click", closeSettings);
+    els.settingsReset.addEventListener("click", resetSettings);
+    els.settingsForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitSettings();
+    });
+
+    document.addEventListener("click", (event) => {
+      if (
+        !event.target.closest(".popover") &&
+        !event.target.closest("#theme-button") &&
+        !event.target.closest("#notifications-button")
+      ) {
+        closePopovers();
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closePopovers();
+    });
+    window.addEventListener("resize", () => {
+      const xTicks = state.chart?.options?.scales?.x?.ticks;
+      const xTickLimit = window.innerWidth <= 600 ? 4 : 7;
+      if (xTicks && xTicks.maxTicksLimit !== xTickLimit) {
+        xTicks.maxTicksLimit = xTickLimit;
+        state.chart.update("none");
+      }
+      if (!els.themePopover.hidden) {
+        openPopover(els.themePopover, els.themeButton);
+      } else if (!els.notificationsPopover.hidden) {
+        openPopover(els.notificationsPopover, els.notificationsButton);
+      }
+    });
+
+    document.querySelectorAll(".flow-node").forEach((node) => {
+      const activate = () => focusKpi(node.getAttribute("data-node-target"));
+      node.addEventListener("click", activate);
+      node.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          activate();
+        }
+      });
+    });
+  }
+
+  function registerServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    });
+  }
+
   function init() {
+    bindEvents();
+    loadSettings();
+    let storedTheme = "dark";
+    try {
+      storedTheme = localStorage.getItem(STORAGE_THEME) || "dark";
+    } catch (_) {}
+    applyTheme(storedTheme, false);
     setRealtimeStatus("connecting");
     renderAll();
-
-    els.refreshButton.addEventListener("click", () => refreshAll(true));
-    els.errorRetry.addEventListener("click", () => refreshAll(true));
 
     if (!config.supabaseUrl || !config.supabaseKey) {
       showError(
@@ -1084,7 +2139,6 @@
       setRealtimeStatus("disconnected");
       return;
     }
-
     if (!window.supabase || typeof window.supabase.createClient !== "function") {
       showError(
         "The Supabase client failed to load. Check your network connection and reload the page.",
@@ -1092,7 +2146,6 @@
       setRealtimeStatus("disconnected");
       return;
     }
-
     try {
       state.supabase = window.supabase.createClient(
         config.supabaseUrl,
@@ -1112,21 +2165,27 @@
       return;
     }
 
-    initCharts();
-    refreshAll();
+    initChart();
+    refreshLive();
+    loadHistory();
     subscribeRealtime();
 
-    window.setInterval(renderFreshness, 15000);
+    window.setInterval(() => {
+      renderHeaderStatus();
+      renderFlow(state.latest);
+      renderAlerts();
+      updateSyncButton();
+    }, 15000);
     window.setInterval(
-      () => refreshAll(),
+      () => refreshLive(),
       Math.max(15000, Number(config.refreshIntervalMs) || 45000),
     );
-
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) refreshAll();
+      if (!document.hidden) refreshLive();
     });
-    window.addEventListener("online", () => refreshAll());
+    window.addEventListener("online", () => refreshLive());
   }
 
+  registerServiceWorker();
   init();
 })();

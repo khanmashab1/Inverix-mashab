@@ -1,14 +1,28 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#071018">
+  <meta name="theme-color" content="#060e1b">
   <meta name="description" content="Live cloud monitoring dashboard for the Inverex Veyron 4kW solar inverter.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Veyron Solar Monitor</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var theme = localStorage.getItem("inverter.theme") || "dark";
+        if (["dark", "indigo", "emerald", "light"].indexOf(theme) === -1) theme = "dark";
+        document.documentElement.dataset.theme = theme;
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css">
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
@@ -16,304 +30,489 @@
   <script defer src="app.js"></script>
 </head>
 <body>
-  <div class="ambient ambient-one" aria-hidden="true"></div>
-  <div class="ambient ambient-two" aria-hidden="true"></div>
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <symbol id="icon-sun" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="4"></circle>
+      <path d="M12 2.5v2.1M12 19.4v2.1M4.6 4.6l1.5 1.5M17.9 17.9l1.5 1.5M2.5 12h2.1M19.4 12h2.1M4.6 19.4l1.5-1.5M17.9 6.1l1.5-1.5"></path>
+    </symbol>
+    <symbol id="icon-grid" viewBox="0 0 24 24">
+      <path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2Z"></path>
+    </symbol>
+    <symbol id="icon-battery" viewBox="0 0 24 24">
+      <rect x="2.5" y="7" width="16" height="10" rx="2.5"></rect>
+      <path d="M21.5 10.5v3"></path>
+      <path d="m10.8 8.8-2 3.4h3.1l-2 3.2"></path>
+    </symbol>
+    <symbol id="icon-home" viewBox="0 0 24 24">
+      <path d="M3 10.8 12 3l9 7.8"></path>
+      <path d="M5.5 9.5V20h13V9.5"></path>
+      <path d="M9.8 20v-5.4h4.4V20"></path>
+    </symbol>
+    <symbol id="icon-temp" viewBox="0 0 24 24">
+      <path d="M10 13.6V5a2 2 0 1 1 4 0v8.6a4 4 0 1 1-4 0Z"></path>
+      <path d="M12 9v6.2"></path>
+      <path d="M12 18.2h.01"></path>
+    </symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24">
+      <path d="M20 11a8 8 0 0 0-14.7-4.3L4 8"></path>
+      <path d="M4 4v4h4"></path>
+      <path d="M4 13a8 8 0 0 0 14.7 4.3L20 16"></path>
+      <path d="M20 20v-4h-4"></path>
+    </symbol>
+    <symbol id="icon-palette" viewBox="0 0 24 24">
+      <path d="M12 3a9 9 0 0 0 0 18h1.3a1.7 1.7 0 0 0 1.2-2.9 1.7 1.7 0 0 1 1.2-2.9H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3Z"></path>
+      <circle cx="7.5" cy="10" r=".9" fill="currentColor" stroke="none"></circle>
+      <circle cx="10.5" cy="6.8" r=".9" fill="currentColor" stroke="none"></circle>
+      <circle cx="15" cy="7.3" r=".9" fill="currentColor" stroke="none"></circle>
+      <circle cx="17.5" cy="11" r=".9" fill="currentColor" stroke="none"></circle>
+    </symbol>
+    <symbol id="icon-bell" viewBox="0 0 24 24">
+      <path d="M18 8.5a6 6 0 1 0-12 0c0 6-2.2 7-2.2 7h16.4S18 14.5 18 8.5Z"></path>
+      <path d="M10 19.2a2.2 2.2 0 0 0 4 0"></path>
+    </symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="3"></circle>
+      <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"></path>
+    </symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"></circle>
+      <path d="M12 7v5l3 2"></path>
+    </symbol>
+    <symbol id="icon-wifi" viewBox="0 0 24 24">
+      <path d="M2.5 8.5a14 14 0 0 1 19 0"></path>
+      <path d="M5.5 12a9.5 9.5 0 0 1 13 0"></path>
+      <path d="M8.7 15.4a4.8 4.8 0 0 1 6.6 0"></path>
+      <path d="M12 19h.01"></path>
+    </symbol>
+    <symbol id="icon-alert" viewBox="0 0 24 24">
+      <path d="M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"></path>
+      <path d="M12 9v4"></path>
+      <path d="M12 17h.01"></path>
+    </symbol>
+    <symbol id="icon-activity" viewBox="0 0 24 24">
+      <path d="M3 12h4l2.2-6 4.1 12 2.2-6H21"></path>
+    </symbol>
+    <symbol id="icon-chevron" viewBox="0 0 24 24">
+      <path d="m8 10 4 4 4-4"></path>
+    </symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24">
+      <path d="m6 6 12 12M18 6 6 18"></path>
+    </symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24">
+      <path d="m4.5 12.5 5 5 10-11"></path>
+    </symbol>
+    <symbol id="icon-chart" viewBox="0 0 24 24">
+      <path d="M3 20V4"></path>
+      <path d="M3 20h18"></path>
+      <path d="m6.5 15 4-4 3.5 3 5-6"></path>
+    </symbol>
+  </svg>
 
   <div class="app-shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
+    <header class="app-header">
+      <a class="brand" href="./" aria-label="Veyron Solar Monitor home">
+        <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"></path>
+            <circle cx="12" cy="12" r="3.6"></circle>
+            <path d="M12 2.5v2.1M12 19.4v2.1M4.6 4.6l1.5 1.5M17.9 17.9l1.5 1.5M2.5 12h2.1M19.4 12h2.1M4.6 19.4l1.5-1.5M17.9 6.1l1.5-1.5"></path>
           </svg>
-        </div>
-        <div>
-          <p class="eyebrow">Inverex Veyron 4kW &middot; 24V system</p>
-          <h1>Solar Monitor</h1>
-        </div>
-      </div>
+        </span>
+        <span class="brand-copy">
+          <span class="brand-title">INVEREX VEYRON 4kW</span>
+          <span class="brand-subtitle">24V Solar Monitoring System</span>
+        </span>
+      </a>
 
-      <div class="topbar-actions">
-        <div class="realtime-pill" id="realtime-pill" data-state="connecting" title="Supabase Realtime connection status">
-          <span class="realtime-dot" aria-hidden="true"></span>
-          <span id="realtime-text">Connecting</span>
-        </div>
-        <button class="icon-button" id="refresh-button" type="button" aria-label="Refresh telemetry" title="Refresh telemetry">
-          <svg id="refresh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M20 11a8 8 0 0 0-14.7-4.3L4 8"></path>
-            <path d="M4 4v4h4"></path>
-            <path d="M4 13a8 8 0 0 0 14.7 4.3L20 16"></path>
-            <path d="M20 20v-4h-4"></path>
-          </svg>
-        </button>
-        <div class="status-badge status-offline" id="status-badge" role="status" aria-live="polite" title="LIVE: updated within 15 minutes. STALE: updated within 60 minutes.">
+      <div class="status-cluster" aria-label="System status">
+        <span class="status-badge status-offline" id="status-badge" role="status" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="status-label">OFFLINE</span>
+        </span>
+        <span class="pill realtime-pill" id="realtime-pill" data-state="connecting" title="Supabase Realtime connection status">
+          <span class="realtime-dot" aria-hidden="true"></span>
+          <span id="realtime-text">Realtime: Connecting</span>
+        </span>
+        <span class="pill age-pill" id="age-pill" title="Age of the latest cloud snapshot">
+          <svg class="icon" aria-hidden="true"><use href="#icon-clock"></use></svg>
+          <span id="age-text">Sync: Waiting for data</span>
+        </span>
+        <span class="pill mode-pill" id="mode-pill" title="Inverter work mode">
+          <span class="mode-code" id="mode-code" data-mode="">&mdash;</span>
+          <span class="mode-prefix">Work Mode:</span>
+          <span id="mode-name">No telemetry</span>
+        </span>
+      </div>
+
+      <div class="header-controls">
+        <button class="btn btn-primary sync-button" id="sync-button" type="button" title="Request a fresh upload from the inverter" aria-label="Sync now">
+          <svg class="icon spin-target" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+          <span id="sync-label">Sync Now</span>
+        </button>
+        <div class="segmented timeframe-control" id="timeframe-control" role="group" aria-label="History timeframe">
+          <button type="button" class="timeframe-button" data-timeframe="live">Live</button>
+          <button type="button" class="timeframe-button is-active" data-timeframe="24h">24h</button>
+          <button type="button" class="timeframe-button" data-timeframe="7d">7d</button>
+          <button type="button" class="timeframe-button" data-timeframe="30d">30d</button>
         </div>
+        <button class="icon-button" id="theme-button" type="button" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" title="Change theme">
+          <svg class="icon" aria-hidden="true"><use href="#icon-palette"></use></svg>
+        </button>
+        <button class="icon-button" id="notifications-button" type="button" aria-label="Open alerts" aria-haspopup="true" aria-expanded="false" title="Alerts">
+          <svg class="icon" aria-hidden="true"><use href="#icon-bell"></use></svg>
+          <span class="notification-count" id="notification-count" hidden>0</span>
+        </button>
+        <button class="icon-button" id="settings-button" type="button" aria-label="Open settings" title="Settings">
+          <svg class="icon" aria-hidden="true"><use href="#icon-settings"></use></svg>
+        </button>
       </div>
     </header>
 
-    <main>
-      <div class="banner-stack">
-        <section class="alert alert-danger" id="fault-banner" role="alert" hidden>
-          <div class="alert-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"></path>
-              <path d="M12 9v4"></path>
-              <path d="M12 17h.01"></path>
-            </svg>
-          </div>
-          <div class="alert-copy">
-            <strong>Inverter fault reported</strong>
-            <span>The inverter is reporting a fault condition. Check the inverter display and the code shown here.</span>
-          </div>
-          <span class="alert-code">Fault code <b id="fault-code">&mdash;</b></span>
-        </section>
-
-        <section class="alert alert-warning" id="error-banner" role="alert" hidden>
-          <div class="alert-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3a9 9 0 1 0 9 9"></path>
-              <path d="M12 7v5"></path>
-              <path d="M12 16h.01"></path>
-              <path d="M19 3v4h-4"></path>
-            </svg>
-          </div>
-          <div class="alert-copy">
-            <strong>Connection issue</strong>
-            <span id="error-message">Telemetry could not be refreshed.</span>
-          </div>
-          <button class="alert-action" id="error-retry" type="button">Retry</button>
-        </section>
-      </div>
-
-      <section class="status-ribbon" aria-label="Inverter status overview">
-        <div class="mode-block">
-          <span class="ribbon-label">Work mode</span>
-          <div class="mode-display">
-            <span class="mode-code" id="mode-code" data-mode="" aria-hidden="true">&mdash;</span>
-            <div class="mode-copy">
-              <strong id="mode-name">Waiting for telemetry</strong>
-              <span id="mode-description">No snapshot has been received yet</span>
-            </div>
-          </div>
+    <div class="banner-stack">
+      <section class="alert alert-danger" id="fault-banner" role="alert" hidden>
+        <div class="alert-icon" aria-hidden="true">
+          <svg class="icon"><use href="#icon-alert"></use></svg>
         </div>
+        <div class="alert-copy">
+          <strong>Inverter fault reported</strong>
+          <span>Check the inverter display. Work mode is reporting a fault.</span>
+        </div>
+        <span class="alert-code">Mode <b id="fault-code">&mdash;</b></span>
+      </section>
 
-        <div class="ribbon-meta">
-          <div class="meta-block">
-            <span class="ribbon-label">Last snapshot</span>
-            <strong id="last-update-absolute">&mdash;</strong>
-            <span id="last-update-relative">Waiting for first poll</span>
-          </div>
-          <div class="meta-block">
-            <span class="ribbon-label">Telemetry source</span>
-            <strong id="source-value">&mdash;</strong>
-            <span id="sample-count">0 snapshots in last 24 h</span>
-          </div>
-          <div class="meta-block">
-            <span class="ribbon-label">Realtime link</span>
-            <strong id="realtime-state">Connecting&hellip;</strong>
-            <span>Fallback refresh every 45 s</span>
-          </div>
+      <section class="alert alert-warning" id="error-banner" role="alert" hidden>
+        <div class="alert-icon" aria-hidden="true">
+          <svg class="icon"><use href="#icon-activity"></use></svg>
+        </div>
+        <div class="alert-copy">
+          <strong>Connection issue</strong>
+          <span id="error-message">Telemetry could not be refreshed.</span>
+        </div>
+        <button class="alert-action" id="error-retry" type="button">Retry</button>
+      </section>
+    </div>
+
+    <main>
+      <section class="panel flow-panel" aria-labelledby="flow-heading">
+        <h2 class="sr-only" id="flow-heading">Live energy flow</h2>
+
+        <div class="flow-stage">
+          <svg class="flow-svg flow-svg-desktop" viewBox="0 0 1120 340" role="img" aria-labelledby="flow-svg-title flow-svg-desc">
+            <title id="flow-svg-title">Live inverter energy flow</title>
+            <desc id="flow-svg-desc">Solar panels and the grid feed the Inverex Veyron inverter, which supplies the home and charges or discharges the battery.</desc>
+            <g class="flow-sparks" aria-hidden="true">
+              <circle cx="142" cy="36" r="1.4"></circle>
+              <circle cx="455" cy="34" r="1.1"></circle>
+              <circle cx="728" cy="42" r="1.2"></circle>
+              <circle cx="774" cy="98" r="1.5"></circle>
+              <circle cx="1000" cy="102" r="1.1"></circle>
+              <circle cx="1062" cy="278" r="1.3"></circle>
+              <circle cx="706" cy="302" r="1.2"></circle>
+              <circle cx="286" cy="326" r="1.2"></circle>
+              <circle cx="980" cy="318" r="1.5"></circle>
+              <circle cx="128" cy="136" r="1.1"></circle>
+              <circle cx="684" cy="80" r="1.0"></circle>
+              <circle cx="560" cy="326" r="1.3"></circle>
+              <circle cx="882" cy="322" r="1.1"></circle>
+              <circle cx="66" cy="190" r="1.2"></circle>
+              <circle cx="714" cy="160" r="1.2"></circle>
+            </g>
+            <g class="flow-lines" fill="none" stroke-linecap="round">
+              <path class="flow-line pv" d="M362 98 C 405 116 455 138 500 149"></path>
+              <path class="flow-line grid" d="M279 219 C 350 213 430 198 497 183"></path>
+              <path class="flow-line battery" d="M507 209 C 489 225 468 239 444 253"></path>
+              <path class="flow-line load" d="M624 172 L 822 172"></path>
+              <path class="flow-pulse pv" data-flow="pv" d="M362 98 C 405 116 455 138 500 149"></path>
+              <path class="flow-pulse grid" data-flow="grid" d="M279 219 C 350 213 430 198 497 183"></path>
+              <path class="flow-pulse battery" data-flow="battery-charge" d="M507 209 C 489 225 468 239 444 253"></path>
+              <path class="flow-pulse battery" data-flow="battery-discharge" d="M444 253 C 468 239 489 225 507 209"></path>
+              <path class="flow-pulse load" data-flow="load" d="M624 172 L 822 172"></path>
+            </g>
+            <g class="flow-nodes">
+              <g class="flow-node node-pv" data-node-target="kpi-pv" tabindex="0" role="button" aria-label="Solar generation details">
+                <title>PV generation — open PV details</title>
+                <circle class="node-halo" cx="320" cy="78" r="60"></circle>
+                <circle class="node-ring" cx="320" cy="78" r="46"></circle>
+                <circle class="node-core" cx="320" cy="78" r="39"></circle>
+                <use href="#icon-sun" x="300" y="58" width="40" height="40" class="node-icon"></use>
+                <g class="node-copy node-copy-start">
+                  <text class="node-label" x="398" y="52">PV GENERATION</text>
+                  <text class="node-value" x="398" y="84"><tspan data-bind="pvPower">&mdash;</tspan><tspan class="node-unit">&#160;W</tspan></text>
+                  <text class="node-sub" x="398" y="104">Array <tspan data-bind="pvVoltage">&mdash;</tspan> V &middot; <tspan data-bind="pvToday">&mdash;</tspan> kWh today</text>
+                </g>
+              </g>
+              <g class="flow-node node-grid" data-node-target="kpi-grid" tabindex="0" role="button" aria-label="Grid input details">
+                <title>Grid input — open grid details</title>
+                <circle class="node-halo" cx="238" cy="226" r="54"></circle>
+                <circle class="node-ring" cx="238" cy="226" r="42"></circle>
+                <circle class="node-core" cx="238" cy="226" r="34"></circle>
+                <use href="#icon-grid" x="221" y="209" width="34" height="34" class="node-icon"></use>
+                <g class="node-copy node-copy-end">
+                  <text class="node-label" x="168" y="206">GRID INPUT</text>
+                  <text class="node-value" x="168" y="238"><tspan data-bind="gridPower">&mdash;</tspan><tspan class="node-unit">&#160;W</tspan></text>
+                  <text class="node-sub" x="168" y="258"><tspan data-bind="gridVoltage">&mdash;</tspan> V &middot; <tspan data-bind="gridFrequency">&mdash;</tspan> Hz &middot; <tspan data-bind="gridState">Standby</tspan></text>
+                </g>
+              </g>
+              <g class="flow-node node-battery" data-node-target="kpi-battery" tabindex="0" role="button" aria-label="Battery details">
+                <title>Battery storage — open battery details</title>
+                <circle class="node-halo" cx="408" cy="278" r="58"></circle>
+                <circle class="node-ring" cx="408" cy="278" r="44"></circle>
+                <circle class="node-progress" data-battery-ring cx="408" cy="278" r="44" pathLength="100" transform="rotate(-90 408 278)"></circle>
+                <circle class="node-core" cx="408" cy="278" r="36"></circle>
+                <use href="#icon-battery" x="390" y="260" width="36" height="36" class="node-icon"></use>
+                <g class="node-copy node-copy-start">
+                  <text class="node-label" x="484" y="264">BATTERY STORAGE</text>
+                  <text class="node-value" x="484" y="296"><tspan data-bind="batterySoc">&mdash;</tspan><tspan class="node-unit">% SOC</tspan></text>
+                  <text class="node-sub" x="484" y="314"><tspan data-bind="batteryVoltage">&mdash;</tspan> V &middot; <tspan data-bind="batteryCurrent">&mdash;</tspan> (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
+                  <text class="node-sub" x="484" y="330">Est. remaining: <tspan data-bind="batteryRemaining">&mdash;</tspan></text>
+                </g>
+              </g>
+              <g class="flow-node node-inverter" data-node-target="kpi-inverter" tabindex="0" role="button" aria-label="Inverter details">
+                <title>Inverex Veyron 4kW — open inverter details</title>
+                <circle class="node-halo" cx="560" cy="172" r="82"></circle>
+                <circle class="node-ring" cx="560" cy="172" r="64"></circle>
+                <circle class="node-core" cx="560" cy="172" r="54"></circle>
+                <use href="#icon-activity" x="542" y="123" width="36" height="36" class="node-icon"></use>
+                <text class="inverter-name" x="560" y="190" text-anchor="middle">Inverex Veyron 4kW</text>
+                <text class="inverter-sub" x="560" y="207" text-anchor="middle"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; <tspan data-bind="inverterThermal">&mdash;</tspan></text>
+              </g>
+              <g class="flow-node node-load" data-node-target="kpi-load" tabindex="0" role="button" aria-label="Home load details">
+                <title>Home load — open load details</title>
+                <circle class="node-halo" cx="866" cy="172" r="62"></circle>
+                <circle class="node-ring" cx="866" cy="172" r="44"></circle>
+                <circle class="node-core" cx="866" cy="172" r="37"></circle>
+                <use href="#icon-home" x="848" y="154" width="36" height="36" class="node-icon"></use>
+                <g class="node-copy node-copy-start">
+                  <text class="node-label" x="950" y="152">HOME LOAD</text>
+                  <text class="node-value" x="950" y="184"><tspan data-bind="loadPower">&mdash;</tspan><tspan class="node-unit">&#160;W</tspan></text>
+                  <text class="node-sub" x="950" y="204">Ratio <tspan data-bind="loadPercent">&mdash;</tspan> &middot; Peak <tspan data-bind="loadPeak">&mdash;</tspan></text>
+                </g>
+              </g>
+            </g>
+          </svg>
+
+          <svg class="flow-svg flow-svg-mobile" viewBox="0 0 400 580" role="img" aria-labelledby="flow-mobile-title flow-mobile-desc">
+            <title id="flow-mobile-title">Live inverter energy flow</title>
+            <desc id="flow-mobile-desc">Solar panels and the grid feed the Inverex Veyron inverter, which supplies the home and charges or discharges the battery.</desc>
+            <g class="flow-lines" fill="none" stroke-linecap="round">
+              <path class="flow-line pv" d="M80 87 C 108 138 141 190 170 227"></path>
+              <path class="flow-line grid" d="M306 74 C 240 105 180 160 214 226"></path>
+              <path class="flow-line battery" d="M172 322 C 158 350 140 380 122 407"></path>
+              <path class="flow-line load" d="M228 322 C 245 352 264 381 278 407"></path>
+              <path class="flow-pulse pv" data-flow="pv" d="M80 87 C 108 138 141 190 170 227"></path>
+              <path class="flow-pulse grid" data-flow="grid" d="M306 74 C 240 105 180 160 214 226"></path>
+              <path class="flow-pulse battery" data-flow="battery-charge" d="M172 322 C 158 350 140 380 122 407"></path>
+              <path class="flow-pulse battery" data-flow="battery-discharge" d="M122 407 C 140 380 158 350 172 322"></path>
+              <path class="flow-pulse load" data-flow="load" d="M228 322 C 245 352 264 381 278 407"></path>
+            </g>
+            <g class="flow-nodes">
+              <g class="flow-node node-pv" data-node-target="kpi-pv" tabindex="0" role="button" aria-label="Solar generation details">
+                <circle class="node-halo" cx="62" cy="58" r="48"></circle>
+                <circle class="node-ring" cx="62" cy="58" r="34"></circle>
+                <circle class="node-core" cx="62" cy="58" r="28"></circle>
+                <use href="#icon-sun" x="48" y="44" width="28" height="28" class="node-icon"></use>
+                <g class="node-copy node-copy-start">
+                  <text class="node-label" x="112" y="46">PV GENERATION</text>
+                  <text class="node-value" x="112" y="72"><tspan data-bind="pvPower">&mdash;</tspan><tspan class="node-unit">&#160;W</tspan></text>
+                  <text class="node-sub" x="112" y="90">Array <tspan data-bind="pvVoltage">&mdash;</tspan> V &middot; <tspan data-bind="pvToday">&mdash;</tspan> kWh today</text>
+                </g>
+              </g>
+              <g class="flow-node node-grid" data-node-target="kpi-grid" tabindex="0" role="button" aria-label="Grid input details">
+                <circle class="node-halo" cx="338" cy="58" r="48"></circle>
+                <circle class="node-ring" cx="338" cy="58" r="34"></circle>
+                <circle class="node-core" cx="338" cy="58" r="28"></circle>
+                <use href="#icon-grid" x="324" y="44" width="28" height="28" class="node-icon"></use>
+                <g class="node-copy node-copy-end">
+                  <text class="node-label" x="372" y="124">GRID INPUT</text>
+                  <text class="node-value" x="372" y="150"><tspan data-bind="gridPower">&mdash;</tspan><tspan class="node-unit">&#160;W</tspan></text>
+                  <text class="node-sub" x="372" y="168"><tspan data-bind="gridVoltage">&mdash;</tspan> V &middot; <tspan data-bind="gridFrequency">&mdash;</tspan> Hz &middot; <tspan data-bind="gridState">Standby</tspan></text>
+                </g>
+              </g>
+              <g class="flow-node node-inverter" data-node-target="kpi-inverter" tabindex="0" role="button" aria-label="Inverter details">
+                <circle class="node-halo" cx="200" cy="274" r="76"></circle>
+                <circle class="node-ring" cx="200" cy="274" r="56"></circle>
+                <circle class="node-core" cx="200" cy="274" r="48"></circle>
+                <use href="#icon-activity" x="185" y="239" width="30" height="30" class="node-icon"></use>
+                <text class="inverter-name" x="200" y="290" text-anchor="middle">Inverex Veyron 4kW</text>
+                <text class="inverter-sub" x="200" y="304" text-anchor="middle"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; <tspan data-bind="inverterThermal">&mdash;</tspan></text>
+              </g>
+              <g class="flow-node node-battery" data-node-target="kpi-battery" tabindex="0" role="button" aria-label="Battery details">
+                <circle class="node-halo" cx="104" cy="438" r="52"></circle>
+                <circle class="node-ring" cx="104" cy="438" r="36"></circle>
+                <circle class="node-progress" data-battery-ring cx="104" cy="438" r="36" pathLength="100" transform="rotate(-90 104 438)"></circle>
+                <circle class="node-core" cx="104" cy="438" r="30"></circle>
+                <use href="#icon-battery" x="86" y="420" width="36" height="36" class="node-icon"></use>
+                <g class="node-copy node-copy-center">
+                  <text class="node-label" x="104" y="504">BATTERY STORAGE</text>
+                  <text class="node-value" x="104" y="526"><tspan data-bind="batterySoc">&mdash;</tspan><tspan class="node-unit">% SOC</tspan></text>
+                  <text class="node-sub" x="104" y="544"><tspan data-bind="batteryVoltage">&mdash;</tspan> V &middot; <tspan data-bind="batteryCurrent">&mdash;</tspan> (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
+                  <text class="node-sub" x="104" y="558">Est. remaining: <tspan data-bind="batteryRemaining">&mdash;</tspan></text>
+                </g>
+              </g>
+              <g class="flow-node node-load" data-node-target="kpi-load" tabindex="0" role="button" aria-label="Home load details">
+                <circle class="node-halo" cx="296" cy="438" r="52"></circle>
+                <circle class="node-ring" cx="296" cy="438" r="36"></circle>
+                <circle class="node-core" cx="296" cy="438" r="30"></circle>
+                <use href="#icon-home" x="278" y="420" width="36" height="36" class="node-icon"></use>
+                <g class="node-copy node-copy-center">
+                  <text class="node-label" x="296" y="504">HOME LOAD</text>
+                  <text class="node-value" x="296" y="526"><tspan data-bind="loadPower">&mdash;</tspan><tspan class="node-unit">&#160;W</tspan></text>
+                  <text class="node-sub" x="296" y="544">Ratio <tspan data-bind="loadPercent">&mdash;</tspan> &middot; Peak <tspan data-bind="loadPeak">&mdash;</tspan></text>
+                </g>
+              </g>
+            </g>
+          </svg>
+        </div>
+        <div class="flow-foot">
+          <span><i class="live-dot" aria-hidden="true"></i><span id="flow-source">Cloud telemetry</span></span>
+          <span id="flow-updated">No snapshot yet</span>
         </div>
       </section>
 
-      <section aria-labelledby="measurements-heading">
-        <h2 class="sr-only" id="measurements-heading">Live measurements</h2>
-        <div class="kpi-grid">
-          <article class="kpi-card accent-pv">
-            <div class="kpi-head">
-              <span class="kpi-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="4"></circle>
-                  <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
-                </svg>
-              </span>
-              <span class="kpi-label">PV Generation</span>
-            </div>
-            <div class="kpi-value-row">
-              <span class="kpi-value" id="kpi-pv-power">&mdash;</span>
+      <section class="kpi-grid" aria-label="Live measurements">
+        <article class="kpi-card accent-pv" id="kpi-pv">
+          <div class="kpi-head">
+            <span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#icon-sun"></use></svg></span>
+            <span class="kpi-label">PV Solar</span>
+            <span class="kpi-badge" id="kpi-pv-badge">Live</span>
+          </div>
+          <div class="kpi-main-row">
+            <div class="kpi-main">
+              <strong class="kpi-value" id="kpi-pv-power">&mdash;</strong>
               <span class="kpi-unit">W</span>
             </div>
-            <div class="kpi-foot">
-              <span>Array voltage</span>
-              <strong id="kpi-pv-voltage">&mdash;</strong>
-            </div>
-          </article>
+            <svg class="sparkline sparkline-pv" id="spark-pv" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+              <polyline points=""></polyline>
+            </svg>
+          </div>
+          <div class="kpi-detail">
+            <span>Yield <b id="kpi-pv-yield">&mdash;</b></span>
+            <span>Array <b id="kpi-pv-voltage">&mdash;</b></span>
+          </div>
+        </article>
 
-          <article class="kpi-card accent-grid">
-            <div class="kpi-head">
-              <span class="kpi-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2Z"></path>
-                </svg>
-              </span>
-              <span class="kpi-label">Grid Input</span>
-            </div>
-            <div class="kpi-value-row">
-              <span class="kpi-value" id="kpi-grid-power">&mdash;</span>
-              <span class="kpi-unit">W</span>
-            </div>
-            <div class="kpi-foot">
-              <span>Supply</span>
-              <strong id="kpi-grid-detail">&mdash;</strong>
-            </div>
-          </article>
-
-          <article class="kpi-card accent-load">
-            <div class="kpi-head">
-              <span class="kpi-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M3 10.8 12 3l9 7.8"></path>
-                  <path d="M5.5 9.5V20h13V9.5"></path>
-                  <path d="M9.8 20v-5.4h4.4V20"></path>
-                </svg>
-              </span>
-              <span class="kpi-label">Home Load</span>
-            </div>
-            <div class="kpi-value-row">
-              <span class="kpi-value" id="kpi-load-power">&mdash;</span>
-              <span class="kpi-unit">W</span>
-            </div>
-            <div class="kpi-foot">
-              <span>Load ratio</span>
-              <strong id="kpi-load-percent">&mdash;</strong>
-            </div>
-          </article>
-
-          <article class="kpi-card accent-battery">
-            <div class="kpi-head">
-              <span class="kpi-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="2.5" y="7" width="16" height="10" rx="2.5"></rect>
-                  <path d="M21.5 10.5v3"></path>
-                  <path d="m10.8 8.8-2 3.4h3.1l-2 3.2"></path>
-                </svg>
-              </span>
-              <span class="kpi-label">Battery</span>
-            </div>
-            <div class="kpi-value-row">
-              <span class="kpi-value" id="kpi-battery-soc">&mdash;</span>
+        <article class="kpi-card accent-battery" id="kpi-battery">
+          <div class="kpi-head">
+            <span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#icon-battery"></use></svg></span>
+            <span class="kpi-label">Battery</span>
+            <span class="kpi-badge" id="kpi-battery-badge">Idle</span>
+          </div>
+          <div class="kpi-main-row kpi-main-ring">
+            <div class="kpi-main">
+              <strong class="kpi-value" id="kpi-battery-soc">&mdash;</strong>
               <span class="kpi-unit">% SOC</span>
             </div>
-            <div class="kpi-progress" id="kpi-battery-progress" role="progressbar" aria-label="Battery state of charge" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-              <div class="kpi-progress-bar" id="kpi-battery-bar"></div>
-            </div>
-            <div class="kpi-split">
-              <div>
-                <span>Voltage</span>
-                <strong id="kpi-battery-voltage">&mdash;</strong>
-              </div>
-              <div class="align-right">
-                <span id="kpi-battery-flow-label">Current</span>
-                <strong id="kpi-battery-current">&mdash;</strong>
-              </div>
-            </div>
-          </article>
+            <svg class="soc-ring" viewBox="0 0 44 44" aria-hidden="true">
+              <circle class="ring-track" cx="22" cy="22" r="18"></circle>
+              <circle class="ring-value" id="battery-ring" cx="22" cy="22" r="18" transform="rotate(-90 22 22)"></circle>
+            </svg>
+          </div>
+          <div class="kpi-detail">
+            <span>Voltage <b id="kpi-battery-voltage">&mdash;</b></span>
+            <span>Current <b id="kpi-battery-current">&mdash;</b></span>
+            <span>Est. <b id="kpi-battery-remaining">&mdash;</b></span>
+          </div>
+        </article>
 
-          <article class="kpi-card accent-temp">
-            <div class="kpi-head">
-              <span class="kpi-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M10 13.6V5a2 2 0 1 1 4 0v8.6a4 4 0 1 1-4 0Z"></path>
-                  <path d="M12 9v6.2"></path>
-                  <path d="M12 18.2h.01"></path>
-                </svg>
-              </span>
-              <span class="kpi-label">Inverter Temp</span>
+        <article class="kpi-card accent-load" id="kpi-load">
+          <div class="kpi-head">
+            <span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#icon-home"></use></svg></span>
+            <span class="kpi-label">Home Load</span>
+            <span class="kpi-badge" id="kpi-load-badge">&mdash;</span>
+          </div>
+          <div class="kpi-main-row">
+            <div class="kpi-main">
+              <strong class="kpi-value" id="kpi-load-power">&mdash;</strong>
+              <span class="kpi-unit">W</span>
             </div>
-            <div class="kpi-value-row">
-              <span class="kpi-value" id="kpi-temp-value">&mdash;</span>
+            <div class="mini-bars" id="load-bars" aria-hidden="true"></div>
+          </div>
+          <div class="kpi-detail">
+            <span>Ratio <b id="kpi-load-percent">&mdash;</b></span>
+            <span>Today <b id="kpi-load-daily">&mdash;</b></span>
+            <span>Peak <b id="kpi-load-peak">&mdash;</b></span>
+          </div>
+        </article>
+
+        <article class="kpi-card accent-grid" id="kpi-grid">
+          <div class="kpi-head">
+            <span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#icon-grid"></use></svg></span>
+            <span class="kpi-label">Grid Input</span>
+            <span class="kpi-badge" id="kpi-grid-badge">&mdash;</span>
+          </div>
+          <div class="kpi-main-row">
+            <div class="kpi-main">
+              <strong class="kpi-value" id="kpi-grid-power">&mdash;</strong>
+              <span class="kpi-unit">W</span>
+            </div>
+            <svg class="sparkline sparkline-grid" id="spark-grid" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+              <polyline points=""></polyline>
+            </svg>
+          </div>
+          <div class="kpi-detail">
+            <span>Supply <b id="kpi-grid-voltage">&mdash;</b></span>
+            <span>Freq <b id="kpi-grid-frequency">&mdash;</b></span>
+            <span>PV share <b id="kpi-grid-share">&mdash;</b></span>
+          </div>
+        </article>
+
+        <article class="kpi-card accent-temp" id="kpi-inverter">
+          <div class="kpi-head">
+            <span class="kpi-icon"><svg class="icon" aria-hidden="true"><use href="#icon-temp"></use></svg></span>
+            <span class="kpi-label">Inverter</span>
+            <span class="kpi-badge" id="kpi-inverter-thermal">No sensor</span>
+          </div>
+          <div class="kpi-main-row">
+            <div class="kpi-main">
+              <strong class="kpi-value" id="kpi-inverter-temp">&mdash;</strong>
               <span class="kpi-unit">&deg;C</span>
             </div>
-            <div class="kpi-foot">
-              <span>Thermal status</span>
-              <strong id="kpi-temp-status">&mdash;</strong>
-            </div>
-          </article>
+            <span class="kpi-orb" aria-hidden="true"></span>
+          </div>
+          <div class="kpi-detail">
+            <span>Efficiency <b id="kpi-inverter-efficiency">&mdash;</b></span>
+            <span>Fan <b id="kpi-inverter-fan">&mdash;</b></span>
+            <span>Thermal <b id="kpi-inverter-status">&mdash;</b></span>
+          </div>
+        </article>
+      </section>
+
+      <section class="panel history-panel" aria-labelledby="history-heading">
+        <div class="panel-heading history-heading">
+          <div>
+            <h2 class="panel-title" id="history-heading">Power Flow &amp; Battery Trends <span class="history-window" id="history-window">(Last 24 Hours)</span></h2>
+            <p class="panel-subtitle" id="history-subtitle">Rolling 24-hour window &middot; Asia/Karachi (PKT)</p>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="history-chart" role="img" aria-label="Combined history chart of solar, load, grid and battery state of charge"></canvas>
+          <div class="chart-empty" id="history-empty" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#icon-chart"></use></svg>
+            <strong>Waiting for history</strong>
+            <span>Points appear as telemetry snapshots arrive.</span>
+          </div>
+        </div>
+        <div class="chart-foot">
+          <span id="history-range">Last 24 hours</span>
+          <span id="history-points">0 points</span>
         </div>
       </section>
 
-      <section aria-labelledby="trends-heading">
-        <div class="section-heading">
-          <div>
-            <h2 class="section-title" id="trends-heading">Last 24 hours</h2>
-            <p class="section-subtitle">Power flow and battery trends from cloud snapshots</p>
-          </div>
-          <span class="section-meta">Rolling 24-hour window</span>
-        </div>
-
-        <div class="charts-grid">
-          <article class="panel chart-panel">
-            <div class="panel-header">
-              <div>
-                <h3 class="panel-title">Power flow</h3>
-                <p class="panel-subtitle">PV generation, grid input and home load &middot; watts</p>
-              </div>
-              <div class="chart-legend" aria-hidden="true">
-                <span><i style="--dot:#fbbf24"></i>PV</span>
-                <span><i style="--dot:#38bdf8"></i>Grid</span>
-                <span><i style="--dot:#a78bfa"></i>Load</span>
-              </div>
-            </div>
-            <div class="chart-wrap">
-              <canvas id="power-chart" role="img" aria-label="Line chart of PV, grid and home load power over the last 24 hours"></canvas>
-              <div class="chart-empty" id="power-empty">
-                <div>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 17.5 8.5 11l4 3.8L16.5 9 21 13.5"></path>
-                    <path d="M3 3v18h18"></path>
-                  </svg>
-                  <strong>Waiting for power data</strong>
-                  <span>Points appear as telemetry snapshots arrive.</span>
-                </div>
-              </div>
-            </div>
-          </article>
-
-          <article class="panel chart-panel">
-            <div class="panel-header">
-              <div>
-                <h3 class="panel-title">Battery health</h3>
-                <p class="panel-subtitle">State of charge and terminal voltage</p>
-              </div>
-              <div class="chart-legend" aria-hidden="true">
-                <span><i style="--dot:#34d399"></i>SOC</span>
-                <span><i style="--dot:#fb7185"></i>Voltage</span>
-              </div>
-            </div>
-            <div class="chart-wrap">
-              <canvas id="battery-chart" role="img" aria-label="Line chart of battery state of charge and voltage over the last 24 hours"></canvas>
-              <div class="chart-empty" id="battery-empty">
-                <div>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2.5" y="7" width="16" height="10" rx="2.5"></rect>
-                    <path d="M21.5 10.5v3"></path>
-                    <path d="M6.5 10.5v3M10 10.5v3M13.5 10.5v3"></path>
-                  </svg>
-                  <strong>Waiting for battery data</strong>
-                  <span>Voltage and SOC trends will plot here.</span>
-                </div>
-              </div>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <section class="panel table-panel" aria-labelledby="readings-heading">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title" id="readings-heading">Recent readings</h2>
-            <p class="panel-subtitle">Newest snapshots first &middot; new inserts appear without reloading</p>
-          </div>
-          <span class="table-count" id="table-count">0 snapshots in last 24 h</span>
-        </div>
+      <details class="panel readings-panel" id="readings-details" open>
+        <summary class="readings-summary">
+          <span>
+            <span class="panel-title">Recent readings</span>
+            <span class="panel-subtitle">Newest snapshots first &middot; new inserts appear without reloading</span>
+          </span>
+          <span class="summary-meta">
+            <span class="table-count" id="table-count">0 snapshots</span>
+            <svg class="icon summary-chevron" aria-hidden="true"><use href="#icon-chevron"></use></svg>
+          </span>
+        </summary>
         <div class="table-scroll">
           <table>
             <thead>
               <tr>
-                <th scope="col">Time</th>
+                <th scope="col">Time (PKT)</th>
                 <th scope="col">Mode</th>
                 <th scope="col" class="num">PV (W)</th>
                 <th scope="col" class="num">Grid (W)</th>
@@ -321,7 +520,7 @@
                 <th scope="col" class="num">Battery</th>
                 <th scope="col" class="num">SOC</th>
                 <th scope="col" class="num">Temp</th>
-                <th scope="col">Fault</th>
+                <th scope="col" class="num">Batt Temp</th>
               </tr>
             </thead>
             <tbody id="readings-body">
@@ -331,13 +530,84 @@
             </tbody>
           </table>
         </div>
-      </section>
+      </details>
     </main>
 
     <footer class="footer">
       <span>Inverex Veyron 4kW &middot; 24V &middot; Cloud telemetry via Tumcapp</span>
-      <span>Supabase Realtime &middot; Cloud snapshots</span>
+      <span>Supabase Realtime &middot; <span id="footer-updated">Waiting for telemetry</span></span>
     </footer>
   </div>
+
+  <div class="popover theme-popover" id="theme-popover" hidden>
+    <p class="popover-title">Dashboard theme</p>
+    <div class="theme-options" id="theme-options">
+      <button type="button" class="theme-option" data-theme-option="dark"><span class="theme-swatch swatch-dark"></span><span>Dark Telemetry</span><svg class="icon"><use href="#icon-check"></use></svg></button>
+      <button type="button" class="theme-option" data-theme-option="indigo"><span class="theme-swatch swatch-indigo"></span><span>Slate Indigo</span><svg class="icon"><use href="#icon-check"></use></svg></button>
+      <button type="button" class="theme-option" data-theme-option="emerald"><span class="theme-swatch swatch-emerald"></span><span>Emerald Grid</span><svg class="icon"><use href="#icon-check"></use></svg></button>
+      <button type="button" class="theme-option" data-theme-option="light"><span class="theme-swatch swatch-light"></span><span>Light Daylight</span><svg class="icon"><use href="#icon-check"></use></svg></button>
+    </div>
+  </div>
+
+  <div class="popover alerts-popover" id="notifications-popover" hidden>
+    <div class="popover-head">
+      <p class="popover-title">Alerts &amp; notifications</p>
+      <button type="button" class="icon-button icon-button-small" id="notifications-close" aria-label="Close alerts">
+        <svg class="icon"><use href="#icon-close"></use></svg>
+      </button>
+    </div>
+    <div class="alert-list" id="notifications-list"></div>
+    <p class="popover-empty" id="notifications-empty">All clear. No active alerts.</p>
+  </div>
+
+  <dialog class="settings-dialog" id="settings-dialog">
+    <form method="dialog" id="settings-form">
+      <div class="dialog-head">
+        <div>
+          <h2>Dashboard settings</h2>
+          <p>Preferences are saved in this browser.</p>
+        </div>
+        <button type="button" class="icon-button icon-button-small" id="settings-close" aria-label="Close settings">
+          <svg class="icon"><use href="#icon-close"></use></svg>
+        </button>
+      </div>
+      <div class="settings-grid">
+        <label class="field">
+          <span>Theme</span>
+          <select id="settings-theme">
+            <option value="dark">Dark Telemetry</option>
+            <option value="indigo">Slate Indigo</option>
+            <option value="emerald">Emerald Grid</option>
+            <option value="light">Light Daylight</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Battery bank capacity</span>
+          <span class="input-with-unit"><input id="settings-battery-capacity" type="number" min="10" max="2000" step="5" value="100"><span>Ah</span></span>
+          <small>Used only for the estimated remaining runtime.</small>
+        </label>
+        <label class="field field-inline">
+          <input id="settings-notifications" type="checkbox">
+          <span>Browser notifications for faults and stale data</span>
+        </label>
+        <label class="field field-inline">
+          <input id="settings-reduce-motion" type="checkbox">
+          <span>Reduce motion and animated flow particles</span>
+        </label>
+        <div class="field settings-endpoint">
+          <span>Sync endpoint</span>
+          <code id="settings-sync-url">Not configured</code>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" id="settings-reset">Reset preferences</button>
+        <span class="dialog-spacer"></span>
+        <button type="button" class="btn btn-ghost" id="settings-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="settings-save">Save settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
 </body>
 </html>

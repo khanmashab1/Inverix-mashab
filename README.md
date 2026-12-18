@@ -1,11 +1,12 @@
 # Veyron Solar Monitor
 
-End-to-end cloud monitoring for an **Inverex Veyron 4kW (24V)** solar inverter. A Python collector signs in to the Tumcapp / i.Solar cloud API, triggers a fresh inverter upload, fetches the latest snapshot, and posts it to a Supabase Edge Function. Supabase stores the telemetry, enforces read-only public access, and streams new rows to a static Realtime dashboard.
+End-to-end cloud monitoring for an **Inverex Veyron 4kW (24V)** solar inverter. An external scheduler calls the `force-sync` Supabase Edge Function every 5 minutes; it signs in to the Tumcapp / i.Solar cloud API, triggers a fresh inverter upload, fetches the latest snapshot, and stores it in Supabase. Supabase enforces read-only public access and streams new rows to an installable Realtime PWA dashboard. The dashboard's **Sync Now** button uses the same rate-limited `force-sync` function, and the Python collector remains as an optional manual backup.
 
 ## Architecture
 
 ```text
-GitHub Actions (every 5 min) or local collector
+cron-job.org (every 5 min) -> POST /functions/v1/force-sync
+  optional manual backup: collector/collect.py -> POST /functions/v1/ingest-telemetry
         |
         v
 Tumcapp / i.Solar cloud API
@@ -15,40 +16,50 @@ Tumcapp / i.Solar cloud API
   POST /app/api/mobile/workInfo/getOneHourList
         |
         v
-POST {SUPABASE_URL}/functions/v1/ingest-telemetry
-  header: x-api-key = INGEST_API_KEY
+Supabase Edge Functions
+  force-sync: claim_force_sync RPC -> Tumcapp -> upsert (server credentials)
+  ingest-telemetry: x-api-key = INGEST_API_KEY (manual backup path)
         |
         v
 Supabase Postgres
   public.inverter_telemetry (upsert, unique on recorded_at)
-  public.latest_inverter_status (latest row + age in minutes)
+  public.latest_inverter_status (latest row + age/status in minutes)
+  public.force_sync_state + claim_force_sync RPC (global 30 s / 350 per 24 h limit)
   supabase_realtime publication
         |
         v
-dashboard/ (static HTML/CSS/JS)
+dashboard/ (static PWA: HTML/CSS/JS + service worker)
   Supabase Realtime INSERT events + 45 s polling fallback
+  Sync Now -> POST /functions/v1/force-sync
 ```
 
 ## Project layout
 
 ```text
 inverter/
-├─ .github/workflows/poll-inverter.yml   Scheduled collector
+├─ .github/workflows/poll-inverter.yml   Manual backup collector workflow
 ├─ collector/
 │  ├─ collect.py                         Tumcapp client, VRT signing, mapping, ingest
 │  └─ requirements.txt
 ├─ dashboard/
 │  ├─ index.html
 │  ├─ styles.css
-│  ├─ config.js                          Supabase URL, publishable key, UI thresholds
-│  └─ app.js                             Queries, Realtime, charts, rendering
+│  ├─ config.js                          Supabase URL, publishable key, UI defaults
+│  ├─ app.js                             Queries, Realtime, charts, sync, PWA
+│  ├─ manifest.webmanifest               Installable PWA metadata
+│  ├─ sw.js                              App-shell service worker cache
+│  └─ icons/                             Favicon and PWA icons
 ├─ supabase/
 │  ├─ migrations/
-│  │  └─ 20261217164445_create_inverter_telemetry_monitoring.sql
+│  │  ├─ 20261217164445_create_inverter_telemetry_monitoring.sql
+│  │  ├─ 20261218040630_add_force_sync_rate_limit.sql
+│  │  └─ 20261218061133_serverless_cron_telemetry_schema.sql
 │  └─ functions/
-│     ├─ .env                            Local-only INGEST_API_KEY for CLI deployment
+│     ├─ .env                            Local-only Edge secrets for CLI deployment
 │     ├─ .env.example
-│     └─ ingest-telemetry/index.ts
+│     ├─ ingest-telemetry/index.ts
+│     └─ force-sync/index.ts
+├─ vercel.json                           Static build configuration for dashboard/
 ├─ .env                                  Local collector secrets (untracked)
 ├─ .env.example
 ├─ .gitignore
@@ -60,40 +71,49 @@ inverter/
 - Supabase project: `hassam-pos`
 - Project ref: `xrohmfycclswuuqcmeoz`
 - Base URL: `https://xrohmfycclswuuqcmeoz.supabase.co`
-- Edge Function: `https://xrohmfycclswuuqcmeoz.supabase.co/functions/v1/ingest-telemetry`
-- Dashboard config: `dashboard/config.js` (uses a publishable key, safe for browser use with RLS)
-- Database migration and Edge Function v2 have already been applied/deployed on this project.
-- The Edge Function secret `INGEST_API_KEY` is configured in Supabase and matches the local `.env`; live ingest, duplicate handling, and unauthorized-key rejection were verified end to end.
-- Remaining deployment step: configure GitHub Actions repository secrets and dispatch the workflow (see **GitHub Actions**).
+- Edge Functions:
+  - `https://xrohmfycclswuuqcmeoz.supabase.co/functions/v1/ingest-telemetry`
+  - `https://xrohmfycclswuuqcmeoz.supabase.co/functions/v1/force-sync`
+- Dashboard config: `dashboard/config.js` (uses the publishable key, safe for browser use with RLS).
+- The telemetry migrations (`20261217164445`, `20261218040630`, `20261218061133`) and both Edge Functions are applied/deployed on this project. The functions are deployed with JWT verification disabled because they perform their own request validation / rate limiting.
+- The Edge Function secret `INGEST_API_KEY` is configured; live ingest, duplicate handling, and unauthorized-key rejection were verified end to end.
+- `force-sync` is deployed with the global 30-second / 350-per-24-hour limiter, but live polling returns `503 server_not_configured` until `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5`, and `TUMCAPP_LOGIN_VRT` (and optionally `DEVICE_SN`) are set as Supabase secrets.
+- The dashboard is an installable PWA with dark, indigo, emerald, and light themes, a combined four-series chart, live KPI cards, alerts/settings dialogs, and a global sync cooldown.
+- Vercel serves the static `dashboard/` output from `dist/`; no build step is required.
+- The scheduled GitHub Actions trigger has been removed. Remaining deployment step: configure the external cron-job.org 5-minute job and the Tumcapp Supabase secrets (see **External scheduler (cron-job.org)**).
 
 ## Data mapping
 
-| Database column | Tumcapp field | Notes |
+| Database column | Tumcapp field / source | Notes |
 | --- | --- | --- |
 | `recorded_at` | `currentTime` | Timestamps without an offset are treated as PKT (`+05:00`) |
-| `pv_power_w` | `pvInputPower1` | W |
-| `pv_voltage_v` | `pvInputVoltage1` | V |
-| `grid_power_w` | `gridPowerInputActiveTotal` | W |
-| `grid_voltage_v` | `gridVoltageR` | V |
-| `grid_frequency_hz` | `gridFrequency` | Hz |
-| `load_power_w` | `acOutputActivePowerTotal` | W |
-| `load_percent` | `acOutputLoadTotal` | % |
-| `battery_voltage_v` | `batteryVoltage` | V |
-| `battery_soc_pct` | `batteryCapacity` | % |
-| `battery_current_a` | `chargingCurrent - dischargingCurrent` | Positive = charging |
-| `inverter_temp_c` | `innerTemperature` | Nullable |
-| `inverter_mode` | `workMode` | Stored as returned by the cloud |
-| `fault_code` | `fault1` | Blank or `0` becomes `null` |
-| `raw_payload` | Entire snapshot | JSON object used for debugging/reprocessing |
+| `device_sn` | `deviceSn` or configured `DEVICE_SN` | Defaults to `96322406103660` when omitted |
+| `pv_w` | `pvInputPower1` | W |
+| `pv_v` | `pvInputVoltage1` | V |
+| `pv_today_kwh` | Not in Tumcapp `getOneHourList` | Nullable; left `null` by `force-sync`, dashboard integrates PV power over the day when absent |
+| `grid_w` | `gridPowerInputActiveTotal` | W |
+| `grid_v` | `gridVoltageR` | V |
+| `grid_hz` | `gridFrequency` | Hz |
+| `load_w` | `acOutputActivePowerTotal` | W |
+| `load_ratio_pct` | `acOutputLoadTotal` | % |
+| `battery_soc` | `batteryCapacity` | % |
+| `battery_v` | `batteryVoltage` | V |
+| `battery_a` | `chargingCurrent - dischargingCurrent` | Positive = charging |
+| `battery_temp` | Not in Tumcapp `getOneHourList` | Nullable; left `null` |
+| `inverter_temp` | `innerTemperature` | Nullable |
+| `work_mode` | `workMode` | Stored as returned by the cloud; `F` is fault mode |
+| `source` | Fixed function value | `tumcapp_cloud` by default |
+| `created_at` | Database default | `now()` |
 
-The collector selects the snapshot with the newest valid `currentTime` from `getOneHourList` (36 snapshots were returned in the live validation).
+The collector selects the snapshot with the newest valid `currentTime` from `getOneHourList` (36 snapshots were returned in the live validation). `ingest-telemetry` accepts both the new column names and the collector's legacy names (`pv_power_w`, `inverter_mode`, etc.), so the unchanged collector remains a working manual backup. Legacy `fault_code` and `raw_payload` inputs are ignored.
 
 ## Prerequisites
 
 - Windows PowerShell (commands below), or adapt the shell commands on macOS/Linux.
 - Python 3.12+ (tested with 3.13).
 - Supabase CLI for deploying migrations, Edge Functions, and secrets. Docker is not required for hosted deployment.
-- A GitHub repository for scheduled polling (optional for local-only use).
+- A GitHub repository for the optional manual backup workflow.
+- Supabase Edge Function secrets for `force-sync` and an external cron-job.org account (free tier) for the 5-minute schedule.
 - Node.js only for optional syntax checks on dashboard JavaScript.
 
 ### Install Supabase CLI on Windows
@@ -108,7 +128,7 @@ Official CLI guide: <https://supabase.com/docs/guides/local-development/cli/gett
 
 ## One-time Supabase setup
 
-The one-time Supabase setup is complete for this project (`hassam-pos`): the migration is applied, the function is deployed, and `INGEST_API_KEY` is set. Use the commands below for a fresh project or when rotating the key.
+The one-time Supabase setup is complete for this project (`hassam-pos`): all three migrations are applied, both functions are deployed, and `INGEST_API_KEY` is set. Use the commands below for a fresh project or when rotating keys or updating functions.
 
 ```powershell
 supabase login
@@ -117,31 +137,37 @@ supabase link --project-ref xrohmfycclswuuqcmeoz
 # Fresh environment only: apply the migration
 supabase db push
 
-# Push only INGEST_API_KEY to the Edge Function
+# Push Edge Function secrets from the local env file
 supabase secrets set --env-file supabase/functions/.env --project-ref xrohmfycclswuuqcmeoz
 
-# Fresh environment or after editing the function source
+# Deploy / update both functions after editing source
 supabase functions deploy ingest-telemetry --no-verify-jwt --project-ref xrohmfycclswuuqcmeoz
+supabase functions deploy force-sync --no-verify-jwt --project-ref xrohmfycclswuuqcmeoz
 
 supabase secrets list --project-ref xrohmfycclswuuqcmeoz
 ```
 
 Notes:
 
-- `supabase/functions/.env` is gitignored and contains only `INGEST_API_KEY`, so other collector secrets are not uploaded to the Edge Function.
+- `supabase/functions/.env` is gitignored and contains the project-wide Edge secrets: `INGEST_API_KEY` plus the Tumcapp credentials used by `force-sync`.
+- `force-sync` secrets: `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (32-character lowercase MD5 hex), `TUMCAPP_LOGIN_VRT`, and optionally `DEVICE_SN`. If `DEVICE_SN` is blank, the function discovers the first device returned by `getMyDevice`. Both functions can read project-wide secrets, so keep the file private.
 - If `supabase link` or `db push` asks for a database password, get it from **Supabase Dashboard → Project Settings → Database**.
-- Do not run `supabase db push` against `hassam-pos` unless the local migration history is in sync; the schema is already applied. For a fresh project, copy `.env.example` to `.env`, copy `supabase/functions/.env.example` to `supabase/functions/.env`, and replace all placeholders first.
+- Do not run `supabase db push` unless the local migration history matches the remote project; the local migration filenames (`20261217164445`, `20261218040630`, `20261218061133`) match the applied history on `hassam-pos`. For a fresh project, copy `.env.example` to `.env`, copy `supabase/functions/.env.example` to `supabase/functions/.env`, and replace all placeholders first.
 - Setting or changing a function secret takes effect immediately; no redeploy is required.
-- `--no-verify-jwt` is required because the collector authenticates with `x-api-key`, not a Supabase user JWT. The function performs its own constant-time key comparison.
+- `--no-verify-jwt` is required for `ingest-telemetry` because the collector authenticates with `x-api-key`, not a Supabase user JWT. `force-sync` is called from the browser with the publishable `apikey` header and protects itself with the database rate limiter, not user auth.
 
 ### Dashboard-only secret setup (no CLI)
 
 1. Open **Supabase Dashboard → project `hassam-pos` → Edge Functions → Secrets**:
    <https://supabase.com/dashboard/project/xrohmfycclswuuqcmeoz/functions/secrets>
 2. Add `INGEST_API_KEY` with the exact 64-character value stored in the root `.env` file.
-3. Save. No redeploy is needed.
+3. Add `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5`, `TUMCAPP_LOGIN_VRT`, and optionally `DEVICE_SN` for `force-sync`.
+4. Save. No redeploy is needed.
 
-The migration can also be applied by pasting `supabase/migrations/20261217164445_create_inverter_telemetry_monitoring.sql` into the Supabase SQL Editor on a fresh project.
+The migrations can also be pasted into the Supabase SQL Editor on a fresh project:
+`supabase/migrations/20261217164445_create_inverter_telemetry_monitoring.sql`,
+`supabase/migrations/20261218040630_add_force_sync_rate_limit.sql`, and
+`supabase/migrations/20261218061133_serverless_cron_telemetry_schema.sql`.
 
 ### Generate a new ingest key (optional)
 
@@ -154,9 +180,9 @@ Use the same value in:
 - Root `.env`: `INGEST_API_KEY=...`
 - Supabase Edge Function secret: `INGEST_API_KEY`
 - `supabase/functions/.env`: `INGEST_API_KEY=...` (for CLI deployment)
-- GitHub Actions secret: `INGEST_API_KEY`
+- GitHub Actions secret: `INGEST_API_KEY` (only if using the manual backup workflow)
 
-If you rotate the key, update the Edge Function secret and the collector/GitHub secret together. An old key immediately returns HTTP 401.
+If you rotate the key, update the Edge Function secret and the collector/manual-workflow secret together. An old key immediately returns HTTP 401.
 
 ## Local collector setup
 
@@ -260,7 +286,7 @@ vrt = sha256_hex(f"{vrt_key}{digest[-8:]}{digest[:8]}")
 ### Tumcapp error handling
 
 - HTTP 401/403 or body code `45099` with message `非法请求` indicates a rejected VRT/token request. Check credentials, `TUMCAPP_LOGIN_VRT`, and form contents. The collector recomputes the VRT automatically after logging in again.
-- `getOneHourList` returning `data: []` means the cloud has no telemetry in the current window (often inverter/cloud offline); the collector fails the run and the next scheduled run retries.
+- `getOneHourList` returning `data: []` means the cloud has no telemetry in the current window (often inverter/cloud offline); the collector fails the run and the next run retries.
 - Occasional cloud read timeouts are possible; the next run normally succeeds.
 
 ## Edge Function contract
@@ -277,21 +303,22 @@ Request body:
 ```json
 {
   "recorded_at": "2026-12-17T22:17:52+05:00",
+  "device_sn": "96322406103660",
   "source": "tumcapp_cloud",
-  "pv_power_w": 0,
-  "pv_voltage_v": 0,
-  "grid_power_w": 0,
-  "grid_voltage_v": 0,
-  "grid_frequency_hz": 0,
-  "load_power_w": 0,
-  "load_percent": 0,
-  "battery_voltage_v": 0,
-  "battery_soc_pct": 0,
-  "battery_current_a": 0,
-  "inverter_temp_c": 25.0,
-  "inverter_mode": "S",
-  "fault_code": null,
-  "raw_payload": {}
+  "pv_w": 0,
+  "pv_v": 0,
+  "pv_today_kwh": null,
+  "grid_w": 0,
+  "grid_v": 0,
+  "grid_hz": 0,
+  "load_w": 0,
+  "load_ratio_pct": 0,
+  "battery_soc": 0,
+  "battery_v": 0,
+  "battery_a": 0,
+  "battery_temp": null,
+  "inverter_temp": 25.0,
+  "work_mode": "S"
 }
 ```
 
@@ -303,10 +330,60 @@ Validation and responses:
 - Missing or incorrect `x-api-key` → `401 unauthorized`.
 - Invalid JSON → `400 invalid_json`; non-object body → `400 invalid_body`.
 - Missing `recorded_at` or a timestamp without timezone → `400 validation_error` with `details`.
-- Numeric fields are range-checked and rounded; omitted regular numeric fields default to `0`; omitted `inverter_temp_c` defaults to `null`.
+- New column names are preferred; legacy aliases (`pv_power_w`, `pv_voltage_v`, `grid_power_w`, `grid_voltage_v`, `grid_frequency_hz`, `load_power_w`, `load_percent`, `battery_voltage_v`, `battery_soc_pct`, `battery_current_a`, `inverter_temp_c`, `inverter_mode`) are accepted for collector compatibility.
+- Numeric fields are range-checked and rounded; omitted regular numeric fields default to `0`; omitted `pv_today_kwh`, `battery_temp`, and `inverter_temp` default to `null`. Omitted `device_sn` defaults to `96322406103660`; omitted `source` defaults to `tumcapp_cloud`.
 - New row → `201` with `ok: true` and row metadata.
 - Existing `recorded_at` → `200` with `ok: true, duplicate: true` and the existing row metadata (idempotent upsert using `onConflict: "recorded_at", ignoreDuplicates: true`).
 - `recorded_at` must be ISO 8601 with an explicit offset or `Z`; it is normalized to UTC by the function.
+
+## Force-sync Edge Function contract
+
+Endpoint: `POST https://xrohmfycclswuuqcmeoz.supabase.co/functions/v1/force-sync`
+
+Request:
+
+- Headers: `Content-Type: application/json`, `apikey: <publishable key>` (the dashboard sends this from `config.js`; no user JWT is required because JWT verification is disabled).
+- Body: `{}`.
+- `OPTIONS` returns `204` with CORS headers; other methods return `405 method_not_allowed`.
+
+Behavior:
+
+1. Claims a global slot through the `claim_force_sync(p_cooldown_seconds := 30, p_window_limit := 350)` RPC. The slot is consumed before contacting Tumcapp.
+2. Signs in to Tumcapp, resolves the device serial from `DEVICE_SN` or `getMyDevice`, sends `setParam` commands `{"FORCE_TRAN": ""}`, and waits 5 seconds for the dongle to publish.
+3. Fetches `getOneHourList`, selects the newest valid `currentTime` (PKT when no offset is present), maps the snapshot to the new telemetry columns (`pv_today_kwh` and `battery_temp` stay `null`), and upserts it into `inverter_telemetry`.
+4. Returns:
+
+```json
+{
+  "ok": true,
+  "snapshot": {
+    "id": 123,
+    "recorded_at": "2026-12-18T05:42:50.000Z",
+    "source": "tumcapp_cloud",
+    "duplicate": false
+  },
+  "retry_after_seconds": 30
+}
+```
+
+Responses and errors:
+
+- Missing secrets or Supabase server credentials → `503 server_not_configured`, logged server-side without exposing secret names to the browser.
+- Cooldown active (30 seconds between allowed requests) → `429 rate_limited` with `Retry-After` and `retry_after_seconds`.
+- More than 350 allowed requests in a rolling 24-hour window → `429 daily_limit` with `Retry-After`; the window is global to the project and stored in `public.force_sync_state`. The 5-minute cron job uses 288 calls/day, leaving room for about 62 manual **Sync Now** requests before the limit.
+- Tumcapp login/auth/device/telemetry/signing failures, timeouts, non-JSON responses, or telemetry constraint failures → `502`/`504` with an error code such as `tumcapp_login_failed`, `tumcapp_request_failed`, `tumcapp_unreachable`, or `tumcapp_no_telemetry`; database failures → `500 database_error`.
+- The endpoint is intentionally public and unauthenticated at the user level, like the dashboard. Its protections are the secrets requirement, the global rate limiter, CORS headers, and the publishable key configuration; do not remove the rate-limit RPC call. `public.force_sync_state` and `public.claim_force_sync` are revoked from `anon` and `authenticated`.
+
+Required Supabase secrets (project-wide, shared with all functions):
+
+| Secret | Required | Description |
+| --- | --- | --- |
+| `TUMCAPP_USERNAME` | Yes | Tumcapp / i.Solar account username |
+| `TUMCAPP_PASSWORD_MD5` | Yes | Lowercase 32-character MD5 hex of the Tumcapp password |
+| `TUMCAPP_LOGIN_VRT` | Yes | Static `vrt` header used for login |
+| `DEVICE_SN` | No | Inverter serial; when omitted the first device from `getMyDevice` is used |
+
+The function uses `SUPABASE_SECRET_KEYS` (default key) or falls back to `SUPABASE_SERVICE_ROLE_KEY` for the server-side upsert and RPC call. Never expose either key in `dashboard/`.
 
 ## Verify end to end
 
@@ -346,7 +423,18 @@ python collector\collect.py
 
 Run it again immediately; if the cloud returns the same `currentTime`, the function responds with `duplicate: true` and HTTP 200.
 
-5. **Check the database and dashboard**
+5. **Force sync endpoint**
+
+```powershell
+$force = "https://xrohmfycclswuuqcmeoz.supabase.co/functions/v1/force-sync"
+$publishable = ((Get-Content dashboard\config.js | Where-Object { $_ -like "*supabaseKey:*" }) -split '"')[1]
+# With no Tumcapp secrets configured, expect HTTP 503 server_not_configured (or 429 if another call just consumed the slot)
+curl.exe -s -w "`nHTTP %{http_code}`n" -X POST $force -H "Content-Type: application/json" -H "apikey: $publishable" -d "{}"
+```
+
+After setting the secrets, the same request should return `200` with `ok: true` (or `429 rate_limited` if called again within 30 seconds). Successful calls refresh `recorded_at` in `inverter_telemetry`; the browser's **Sync Now** button performs the same request, shows a result toast, and refreshes the dashboard.
+
+6. **Check the database and dashboard**
 
 Run these in the Supabase SQL Editor:
 
@@ -356,12 +444,15 @@ select count(*) as rows,
        now() - max(recorded_at) as age
 from public.inverter_telemetry;
 
-select id, recorded_at, source, inverter_mode, fault_code,
-       pv_power_w, grid_power_w, load_power_w,
-       battery_voltage_v, battery_soc_pct, battery_current_a,
-       minutes_since_last_update
+select id, recorded_at, device_sn, source, work_mode,
+       pv_w, pv_v, pv_today_kwh, grid_w, grid_v, grid_hz,
+       load_w, load_ratio_pct, battery_soc, battery_v, battery_a,
+       battery_temp, inverter_temp, created_at,
+       age_minutes, connection_status, is_active
 from public.latest_inverter_status;
 ```
+
+The view computes `connection_status` from the snapshot age at query time: `active` at `<= 12` minutes, `stale` at `> 12` and `<= 30` minutes, and `offline` at `> 30` minutes; `is_active` is `age_minutes <= 12`.
 
 To verify RLS, the publishable key can read the table/view but cannot insert:
 
@@ -369,7 +460,7 @@ To verify RLS, the publishable key can read the table/view but cannot insert:
 $base = "https://xrohmfycclswuuqcmeoz.supabase.co"
 $publishable = ((Get-Content dashboard\config.js | Where-Object { $_ -like "*supabaseKey:*" }) -split '"')[1]
 
-curl.exe -s -w "`nHTTP %{http_code}`n" "$base/rest/v1/latest_inverter_status?select=id,recorded_at,minutes_since_last_update&limit=1" -H "apikey: $publishable"
+curl.exe -s -w "`nHTTP %{http_code}`n" "$base/rest/v1/latest_inverter_status?select=id,recorded_at,age_minutes,connection_status,is_active&limit=1" -H "apikey: $publishable"
 ```
 
 An anonymous `POST` to `/rest/v1/inverter_telemetry` with the publishable key is expected to fail with HTTP 401 and code `42501` (`permission denied`), because only `service_role` has INSERT/UPDATE/DELETE privileges.
@@ -390,35 +481,61 @@ Configuration in `dashboard/config.js`:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `liveMaxAgeMinutes` | `15` | Latest snapshot up to 15 minutes old is `LIVE`; snapshots timestamped more than 2 minutes in the future are shown as `OFFLINE` with a clock warning |
-| `staleMaxAgeMinutes` | `60` | Latest snapshot ≤ 60 minutes old is `STALE`; older is `OFFLINE` |
-| `historyHours` | `24` | Hours of history loaded into the charts and 24-hour summary |
+| `liveMaxAgeMinutes` | `12` | Latest snapshot up to 12 minutes old is `LIVE · Active` (emerald, pulsing); future-dated snapshots beyond 2 minutes trigger a clock warning |
+| `staleMaxAgeMinutes` | `30` | Latest snapshot more than 12 and up to 30 minutes old is `DELAYED · Xm ago` (amber); older is `OFFLINE · Xm ago` (red) |
 | `recentRows` | `10` | Rows shown in the recent readings table |
+| `maxHistoryRows` | `6000` | Cap on rows loaded for the 24-hour/7-day/30-day history and summary |
 | `refreshIntervalMs` | `45000` | Polling fallback interval; Realtime inserts are merged immediately |
-| `maxHistoryRows` | `2000` | History query row cap |
+| `syncCooldownSeconds` | `30` | Client-side cooldown for **Sync Now** (the server also enforces a global 30-second / 350-per-24-hour limit) |
+| `batteryCapacityAh` | `100` | Used to estimate remaining battery runtime at the configured 24 V nominal bank |
+| `timeZone` | `Asia/Karachi` | Display timezone for snapshot labels and chart axes (PKT) |
+| `defaultTimeframe` | `24h` | Initial chart timeframe: `live`, `24h`, `7d`, or `30d` |
+| `syncUrl` | (derived) | Optional override for the `force-sync` URL; by default `${supabaseUrl}/functions/v1/force-sync` |
 
 Dashboard behavior:
 
-- `LIVE` badge (green) when fresh data is available, `STALE` (amber) when the last snapshot is old, `OFFLINE` (red) when no usable snapshot exists.
-- Active fault banner when `fault_code` is non-null; separate connection-error banner with retry when Supabase queries fail.
-- Work-mode interpretation for `L` (Line), `B` (Battery), `S` (Standby), `F` (Fault), and `C` (Charge); unknown modes are shown as `Mode <value>` and in the table as their raw code.
-- KPI cards: PV power and voltage, grid power/voltage/frequency, home load and load ratio, battery SOC/voltage/current (charging vs discharging label; low <20%, mid <50%), inverter temperature (Normal <55 °C, Warm ≥55 °C, Hot ≥70 °C).
-- Two 24-hour charts: **Power flow** (PV, grid, load in W) and **Battery health** (SOC on the left axis, voltage on the right axis).
-- Realtime subscription on `public.inverter_telemetry` `INSERT` events, plus a 45-second fallback refresh, refresh on tab focus/network reconnect, and a manual refresh button. The refresh button only re-queries rows already stored in Supabase; it does not fetch from Tumcapp. Without a running collector/cron, data ages from `LIVE` to `STALE` to `OFFLINE`.
-- Mobile/tablet/desktop responsive layout; charts resize with their container.
+- Header badge queries `latest_inverter_status` on load and recalculates the age and status every 15 seconds without fetching new rows: `LIVE · Active` (emerald pulsing, `<= 12m`), `DELAYED · Xm ago` (amber, `> 12m` and `<= 30m`), or `OFFLINE · Xm ago` (red, `> 30m`). Its tooltip shows the exact snapshot timestamp in `Asia/Karachi` with seconds and `PKT`.
+- Header pills also show the Supabase Realtime status, snapshot age (`Sync: … ago`), and a human-readable work mode such as `Work Mode: Grid Mode (Battery Charging)`.
+- Active fault banner when `work_mode` is `F`, plus a connection-error banner with retry when Supabase queries fail; also an alerts popover, theme picker, and settings dialog (theme, battery capacity, notification preference, reduced motion, sync endpoint/status, reset preferences).
+- Work-mode interpretation for `L` (Grid Mode, Battery Charging), `B` (Battery Mode, Supplying Load), `S` (Standby Mode), `F` (Fault Mode), and `C` (Charge Mode); unknown modes are displayed as raw values with a fallback label.
+- A glowing circular energy-flow diagram links PV, grid, battery (with SOC ring), inverter, and home load; active flows display animated particles while idle flows are dimmed. Each node is keyboard-focusable and jumps to its KPI card.
+- Five KPI cards: PV Solar (power, yield, array voltage, sparkline), Battery (SOC ring, voltage/current, charging state, estimated remaining), Home Load (power, ratio, today's energy, peak, mini-bars), Grid Input (power, supply voltage, frequency, PV share, sparkline), and Inverter (temperature, efficiency, fan, thermal state). Units adapt in the UI.
+- One combined **Power Flow & Battery Trends** chart with PV, Load, Grid (W, left axis), and Battery SOC (%, right axis) datasets, gradient fills, smooth lines, and responsive tick density. Timeframe buttons `Live`, `24h`, `7d`, and `30d` update the heading, range, points, and table window timezone-aware.
+- Realtime subscription on `public.inverter_telemetry` `INSERT` events, plus the 45-second polling fallback, refresh on tab focus/network reconnect, and Realtime/polling status handling. Without a running `force-sync` schedule or manual collection, data ages from `LIVE · Active` to `DELAYED` to `OFFLINE`.
+- **Sync Now** calls `force-sync`: while in flight it shows `Syncing…`, then shows a result toast (`new snapshot`, `duplicate`, cooldown, missing secrets, or network error) and refreshes live data; the server request is subject to the configured cooldown and rate limit.
+- Mobile/tablet/desktop responsive layout with a dedicated compact mobile flow diagram (`<= 1024px`), stacked KPI cards, scrollable readings table, and accessible labels/roles. Theme preference is stored in `localStorage["inverter.theme"]`.
 
-The page has no build step. Deploy the `dashboard/` directory to any static host (GitHub Pages, Cloudflare Pages, Netlify, Vercel) and keep `dashboard/config.js` pointing at the Supabase project. The root `vercel.json` sets the Vercel Framework Preset to Other (`framework: null`), copies `dashboard/` into `dist/` during the build, and serves `dist/`, so Vercel does not try to build the Python collector (leave Vercel's Root Directory at the repository root). On Vercel, `dashboard/config.js` is delivered to every browser: it must contain only the publishable (anon) key, which RLS limits to SELECT on telemetry. Never place `INGEST_API_KEY`, Tumcapp credentials, or a service-role/secret key anywhere in `dashboard/`. Telemetry data is publicly readable by anyone who has the dashboard URL and publishable key. If readings must be private, add Supabase Auth and restrict the SELECT policy to authenticated users.
+### PWA and offline behavior
 
-## GitHub Actions
+- `dashboard/manifest.webmanifest` defines the installable app (standalone display, `Veyron Solar Monitor`, icons in `dashboard/icons/`); `index.html` links it and sets the theme color.
+- `dashboard/sw.js` registers on load and uses a network-first strategy for same-origin GET requests, caching the app shell in `veyron-monitor-v3`. Navigations fall back to the cached `index.html` when offline, and older caches are deleted on activation.
+- The service worker caches the shell only, not Supabase data; live readings, Realtime, and **Sync Now** still require network connectivity. Increment `CACHE_NAME` when shipping shell changes so installed clients refresh.
+- Service workers require HTTPS (or localhost for testing). Relative `./` URLs keep the PWA working under a subpath; after deployment, hard-reload or clear site data if an older worker remains active.
+
+The page has no build step. Deploy the `dashboard/` directory to any static host (GitHub Pages, Cloudflare Pages, Netlify, Vercel) and keep `dashboard/config.js` pointing at the Supabase project. The root `vercel.json` sets `framework: null`, copies `dashboard/` into `dist/` during the build (`mkdir -p dist && cp -r dashboard/. dist/`), and serves `dist/`, so Vercel does not try to build the Python collector (leave Vercel's Root Directory at the repository root). On Vercel, `dashboard/config.js` is delivered to every browser: it must contain only the publishable key, which RLS limits to SELECT on telemetry. Never place `INGEST_API_KEY`, Tumcapp credentials, or a service-role/secret key anywhere in `dashboard/`. Telemetry data is publicly readable by anyone with the dashboard URL and publishable key. If readings must be private, add Supabase Auth and restrict the SELECT policy to authenticated users. The `force-sync` endpoint is also publicly callable but requires server-side secrets and is protected by the global rate limiter.
+
+## External scheduler (cron-job.org)
+
+Create a free job at <https://cron-job.org>:
+
+1. URL: `https://xrohmfycclswuuqcmeoz.supabase.co/functions/v1/force-sync`
+2. Schedule: every 5 minutes (`*/5 * * * *`).
+3. Request method: `POST`.
+4. Headers: `Content-Type: application/json` and `apikey: <publishable key from dashboard/config.js>`.
+5. Request body: `{}`.
+6. Save the job and run **Test run**. Before the Tumcapp secrets are configured, `503 server_not_configured` is expected; after they are set, expect `200` with `ok: true` or `duplicate: true`, or `429 rate_limited` when called within 30 seconds of another call.
+
+The 5-minute schedule consumes 288 of the 350 allowed `force-sync` requests per 24-hour window, leaving about 62 manual **Sync Now** calls. The scheduler's requests and the dashboard share the same global limiter.
+
+## Manual backup collector workflow
 
 Workflow: `.github/workflows/poll-inverter.yml`
 
-- Runs on `cron: "*/5 * * * *"` (every 5 minutes; GitHub may delay scheduled runs during busy windows) and on manual `workflow_dispatch`.
-- GitHub automatically disables scheduled workflows after 60 days without repository activity. Re-enable the workflow from the Actions tab and keep occasional commits/activity if relying on cron; run `workflow_dispatch` first to verify the setup.
-- Uses concurrency group `poll-inverter` with `cancel-in-progress: false` so scheduled runs do not overlap.
-- Python 3.12 runner, installs `collector/requirements.txt`, then runs `python collector/collect.py`.
+- The scheduled `cron` trigger has been removed. The workflow now runs only on manual `workflow_dispatch`, preserving `collector/collect.py` as an on-demand backup.
+- Uses concurrency group `poll-inverter` with `cancel-in-progress: false` so manual runs do not overlap.
+- Python 3.12 runner, installs `collector/requirements.txt`, then runs `python collector/collect.py` against `ingest-telemetry`.
 
-Add these repository secrets in **GitHub → Settings → Secrets and variables → Actions**:
+If using the manual backup workflow, configure these repository secrets in **GitHub → Settings → Secrets and variables → Actions**:
 
 | Secret | Value |
 | --- | --- |
@@ -430,9 +547,7 @@ Add these repository secrets in **GitHub → Settings → Secrets and variables 
 | `DEVICE_SN` | Inverter serial (optional; leave empty/omit to use discovery) |
 | `TUMCAPP_LOGIN_VRT` | Static login VRT value |
 
-Do not add `TUMCAPP_DEVICE_VRT` or `TUMCAPP_DATA_VRT`; delete them if they already exist. After pushing the repository, open **Actions → Poll inverter telemetry → Run workflow**, then confirm the run log ends with `Collector run completed successfully` and a row appears in the database/dashboard.
-
-Every-5-minute polling is 288 runs/day. Public repositories use free standard GitHub-hosted runners; for private repositories check your included Actions minutes, or raise the cron interval.
+Do not add `TUMCAPP_DEVICE_VRT` or `TUMCAPP_DATA_VRT`; delete them if they already exist. After pushing the repository, open **Actions → Poll inverter telemetry → Run workflow**, then confirm the run log ends with `Collector run completed successfully` and a row appears in the database/dashboard. The collector's legacy column names are still accepted by `ingest-telemetry`.
 
 ## Development checks
 
@@ -443,7 +558,11 @@ Run these after modifying the collector or dashboard (the repository currently h
 python -m py_compile collector\collect.py
 node --check dashboard\config.js
 node --check dashboard\app.js
+node --check dashboard\sw.js
+Get-Content dashboard\manifest.webmanifest -Raw | ConvertFrom-Json | Out-Null
 ```
+
+Also run a quick manual check at desktop (~1440px), tablet (~768px), and mobile (~390px) widths: confirm no horizontal overflow, the flow switches to the mobile SVG at `<= 1024px`, KPI values update from live data, both theme palettes render, all timeframe buttons update the combined chart, **Sync Now** shows the configured-secret error or a sync result, and the service worker cache name was incremented if shell files changed.
 
 ## Troubleshooting
 
@@ -461,33 +580,41 @@ node --check dashboard\app.js
 | Dashboard shows configuration error | Check `supabaseUrl`, `supabaseKey`, and numeric settings in `dashboard/config.js`; serve the folder over HTTP so scripts load correctly. |
 | Dashboard has no data but DB has rows | Confirm the selected Supabase project is `hassam-pos`, the publishable key matches it, and the viewer is online for CDN scripts and Realtime. |
 | Realtime pill stays on polling | WebSocket may be blocked by the network; fallback polling still refreshes data every 45 seconds. |
-| `supabase db push` fails because objects already exist | The migration is already applied to `hassam-pos`; do not re-run it there. Rebuild only on a fresh project. |
+| **Sync Now** shows `Force sync is not configured on the server yet.` / HTTP `503` | Set `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (32-char lowercase MD5 hex), and `TUMCAPP_LOGIN_VRT` as Supabase secrets (optionally `DEVICE_SN`); no redeploy is needed. |
+| **Sync Now** shows `A sync was requested recently. Try again in …s.` / HTTP `429 rate_limited` | The global 30-second server cooldown is active. Wait for the button countdown or `Retry-After`; repeated clicks from any browser share the same cooldown. |
+| **Sync Now** shows `Sync limit reached for this 24-hour window.` / HTTP `429 daily_limit` | The global limit of 350 allowed force-sync requests per rolling 24 hours was reached. Wait for `Retry-After` or check the external scheduler for duplicate/overlapping jobs. |
+| **Sync Now** shows `Tumcapp login was rejected` or `tumcapp_login_failed` | Check the Supabase `TUMCAPP_*` secrets; `TUMCAPP_PASSWORD_MD5` must be the 32-character lowercase MD5 hash, not plaintext. |
+| PWA still shows an older layout after deployment | Hard-reload / clear site data or wait for the new worker to activate; increment `CACHE_NAME` in `dashboard/sw.js` whenever shell assets change. |
+| `permission denied for table force_sync_state` / RPC denied | Only the service role may call `claim_force_sync`; the force-sync function must use its server credentials. Do not grant this to `anon` or `authenticated`. |
+| `supabase db push` fails because objects already exist | The migrations are already applied to `hassam-pos`; do not re-run them there. Rebuild only on a fresh project. |
 
 ## Security notes
 
-- Secrets live only in the root `.env` (gitignored), `supabase/functions/.env` (gitignored, contains only `INGEST_API_KEY`), Supabase Edge Function secrets, and GitHub Actions secrets.
+- Secrets live only in the root `.env` (gitignored), `supabase/functions/.env` (gitignored, project-wide Edge secrets for ingest and force-sync), Supabase Edge Function secrets, and GitHub Actions secrets.
+- Never commit `.env` files or paste their values into the dashboard, README, issues, or chat. `dashboard/config.js` contains only the publishable key, which is intentionally public.
+- This repository was previously public with a commit that exposed credentials. Keep the repository private, rotate every possibly exposed value (Tumcapp password/account, `TUMCAPP_LOGIN_VRT`, `INGEST_API_KEY`, and any Supabase secret keys), and scrub Git history with `git filter-repo` or BFG before making it public again. Rotating the credentials is mandatory even after making the repository private.
 - The collector never logs passwords, MD5 hashes, tokens, VRT values, or `INGEST_API_KEY`.
-- The Edge Function compares `x-api-key` with SHA-256 digests in constant time and rejects missing/incorrect keys before reading the body.
-- The Edge Function uses Supabase server credentials (`SUPABASE_SECRET_KEYS` default key, falling back to legacy `SUPABASE_SERVICE_ROLE_KEY`) and bypasses RLS only for writes; browser clients use the publishable key and can only SELECT.
+- The ingest function compares `x-api-key` with SHA-256 digests in constant time and rejects missing/incorrect keys before reading the body.
+- Both functions use Supabase server credentials (`SUPABASE_SECRET_KEYS` default key, falling back to legacy `SUPABASE_SERVICE_ROLE_KEY`) and bypass RLS only for writes/rate-limit RPCs; browser clients use the publishable key and can only SELECT.
 - `public.latest_inverter_status` is defined with `security_invoker = true`, so it respects the caller's RLS and privileges.
+- `public.force_sync_state` and `public.claim_force_sync` have RLS/privileges restricted to `service_role`; the RPC is `security definer` with an empty search path and clamps its inputs.
 - The ingest endpoint is public and protected only by the shared `x-api-key`. Use a long random key, rotate it if exposed, and monitor Edge Function logs for unexpected traffic.
-- `raw_payload` contains the original cloud snapshot and is readable by anyone with the publishable key, like the rest of the telemetry.
-- The dashboard footer does not display the inverter serial number, but the collector and workflow logs include `deviceSn` and mapped telemetry values. Use a private repository if that information should not be public.
-- The collector validates TLS certificates through `requests` defaults; do not disable certificate verification when debugging.
+- The force-sync endpoint is also public (it must be callable from the static dashboard and external scheduler without user accounts). Its protections are the server secrets requirement, the global 30-second / 350-per-24-hour rate limiter, and CORS headers. Do not remove the `claim_force_sync` call or grant its table/RPC to browser roles. For a private deployment, put the endpoint behind authenticated access or disable the button and scheduler.
+- The telemetry table exposes `device_sn` and all readings to anyone with the publishable key; the dashboard footer does not display the serial, but the collector, force-sync, and manual-workflow logs may include `deviceSn` and mapped telemetry values. Use a private repository if that information should not be public.
+- The collector and force-sync function validate TLS certificates through their runtime defaults; do not disable certificate verification when debugging.
 
 ## Cost notes
 
-The stack is designed to run on free tiers: existing Supabase project (database, Edge Functions, Realtime, RLS), GitHub Actions scheduled polling for a public repository, a static dashboard host, and public JS/font CDNs. No paid APIs or hardware are used. Check current Supabase and GitHub free-tier quotas and your repository visibility before relying on the every-5-minute schedule long term.
+The stack is designed to run on free tiers: existing Supabase project (database, Edge Functions, Realtime, RLS), a cron-job.org 5-minute schedule, a static dashboard host, and public JS/font CDNs. No paid APIs or hardware are used. `force-sync` is capped at one allowed request per 30 seconds and 350 allowed requests per rolling 24 hours globally; the 5-minute schedule consumes 288, leaving about 62 manual Sync Now requests. Check current Supabase and cron-job.org free-tier quotas before relying on these limits long term.
 
 ## Useful SQL
 
 ```sql
 -- Recent 24 hours, newest first
-select recorded_at, source, inverter_mode, fault_code,
-       pv_power_w, pv_voltage_v, grid_power_w, grid_voltage_v,
-       grid_frequency_hz, load_power_w, load_percent,
-       battery_voltage_v, battery_soc_pct, battery_current_a,
-       inverter_temp_c
+select recorded_at, device_sn, source, work_mode,
+       pv_w, pv_v, pv_today_kwh, grid_w, grid_v, grid_hz,
+       load_w, load_ratio_pct, battery_soc, battery_v, battery_a,
+       battery_temp, inverter_temp
 from public.inverter_telemetry
 where recorded_at >= now() - interval '24 hours'
 order by recorded_at desc

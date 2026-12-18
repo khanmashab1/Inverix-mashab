@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Veyron Solar Monitor">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#162132"/>
+      <stop offset="1" stop-color="#0b1019"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#2b3b50"/>
+  <g fill="none" stroke="#f59e0b" stroke-width="3.2" stroke-linecap="round">
+    <circle cx="32" cy="27" r="8.5" fill="rgba(245,158,11,0.15)"/>
+    <path d="M32 8.5v4.8M32 40.7v4.8M13.5 27h4.8M45.7 27h4.8M18.9 13.9l3.4 3.4M41.7 36.7l3.4 3.4M18.9 40.1l3.4-3.4M41.7 17.3l3.4-3.4"/>
+  </g>
+  <path d="M13 53h9l4.5-7.5 6 13 4.5-5.5h14" fill="none" stroke="#06b6d4" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,813 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const BASE_HEADERS = {
+  "Content-Type": "application/json; charset=utf-8",
+  "Cache-Control": "no-store",
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "content-type, apikey, authorization, x-client-info, accept",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Expose-Headers": "Retry-After",
+};
+
+const TUMCAPP_BASE_URL = "https://www.tumcapp.com";
+const LOGIN_PATH = "/app/api/mobile/user/login";
+const DEVICE_LIST_PATH = "/app/api/mobile/deviceUser/getMyDevice";
+const PARAM_SET_PATH = "/app/api/mobile/paramSet/setParam";
+const TELEMETRY_PATH = "/app/api/mobile/workInfo/getOneHourList";
+const TUMCAPP_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 17; Pixel 7) " +
+  "AppleWebKit/537.36 uni-app Html5Plus/1.0";
+const FORCE_TRAN_COMMANDS = '{"FORCE_TRAN": ""}';
+const COOLDOWN_SECONDS = 30;
+const WINDOW_LIMIT = 350;
+const FORCE_TRAN_SYNC_DELAY_MS = 5000;
+const CLOUD_TIMEOUT_MS = 20000;
+
+type JsonRecord = Record<string, unknown>;
+type FormEntries = Array<[string, string]>;
+
+type TelemetryRow = {
+  recorded_at: string;
+  device_sn: string;
+  source: string;
+  pv_w: number;
+  pv_v: number;
+  pv_today_kwh: number | null;
+  grid_w: number;
+  grid_v: number;
+  grid_hz: number;
+  load_w: number;
+  load_ratio_pct: number;
+  battery_soc: number;
+  battery_v: number;
+  battery_a: number;
+  battery_temp: number | null;
+  inverter_temp: number | null;
+  work_mode: string | null;
+};
+
+type StoredSnapshot = {
+  id: number;
+  recorded_at: string;
+  source: string;
+  duplicate: boolean;
+};
+
+class SyncError extends Error {
+  readonly code: string;
+  readonly status: number;
+  readonly detail: string;
+  readonly retryAfterSeconds?: number;
+
+  constructor(
+    code: string,
+    message: string,
+    status = 502,
+    detail = "",
+    retryAfterSeconds?: number,
+  ) {
+    super(message);
+    this.name = "SyncError";
+    this.code = code;
+    this.status = status;
+    this.detail = detail;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+function respond(
+  body: JsonRecord,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...BASE_HEADERS, ...extraHeaders },
+  });
+}
+
+function resolveServiceRoleKey(): string | undefined {
+  const rawSecretKeys = Deno.env.get("SUPABASE_SECRET_KEYS");
+  if (rawSecretKeys) {
+    try {
+      const secretKeys = JSON.parse(rawSecretKeys) as Record<string, unknown>;
+      const preferred = secretKeys.default ?? Object.values(secretKeys)[0];
+      if (typeof preferred === "string" && preferred) return preferred;
+    } catch {
+      return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    }
+  }
+  return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+}
+
+function isRecord(value: unknown): value is JsonRecord {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}`;
+  return String(error);
+}
+
+function isSuccessCode(code: unknown): boolean {
+  return typeof code !== "boolean" && String(code) === "0";
+}
+
+function payloadMessage(payload: JsonRecord): string {
+  return typeof payload.message === "string" ? payload.message.trim() : "";
+}
+
+function clampInteger(value: unknown, fallback: number, min: number, max: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(parsed)));
+}
+
+function encodeForm(form: FormEntries): string {
+  return form
+    .map(
+      ([key, value]) =>
+        `${encodeURIComponent(key)}=${encodeURIComponent(value)}`,
+    )
+    .join("&");
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function computeVrt(
+  vrtKey: string,
+  form: FormEntries,
+): Promise<string> {
+  const canonical = form.map(([key, value]) => `${key}=${value}`).join("&");
+  let checksum = 0;
+  for (const character of canonical) {
+    checksum += character.codePointAt(0) ?? 0;
+  }
+  const digest = await sha256Hex(String(checksum));
+  return sha256Hex(`${vrtKey}${digest.slice(-8)}${digest.slice(0, 8)}`);
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function readJsonObject(
+  response: Response,
+  label: string,
+): Promise<JsonRecord> {
+  let text = "";
+  try {
+    text = await response.text();
+  } catch (error) {
+    throw new SyncError(
+      "tumcapp_bad_response",
+      `Tumcapp ${label} response could not be read.`,
+      502,
+      `label=${label} error=${describeError(error)}`,
+    );
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new SyncError(
+      "tumcapp_bad_response",
+      `Tumcapp ${label} returned non-JSON content.`,
+      502,
+      `label=${label} status=${response.status}`,
+    );
+  }
+  if (!isRecord(payload)) {
+    throw new SyncError(
+      "tumcapp_bad_response",
+      `Tumcapp ${label} returned an unexpected JSON structure.`,
+      502,
+      `label=${label} status=${response.status}`,
+    );
+  }
+  return payload;
+}
+
+const CLOUD_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?$/;
+
+function parseCloudTimestamp(value: unknown): Date | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text) return null;
+  const match = CLOUD_TIMESTAMP_RE.exec(text);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] ?? "0");
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return null;
+  }
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendar.getUTCFullYear() !== year ||
+    calendar.getUTCMonth() !== month - 1 ||
+    calendar.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  let zone = match[8] ?? "+05:00";
+  if (zone === "Z") {
+    zone = "+00:00";
+  } else if (/^[+-]\d{4}$/.test(zone)) {
+    zone = `${zone.slice(0, 3)}:${zone.slice(3)}`;
+  } else if (/^[+-]\d{2}$/.test(zone)) {
+    zone = `${zone}:00`;
+  }
+  const fraction = match[7]
+    ? `.${match[7].slice(0, 3).padEnd(3, "0")}`
+    : "";
+  const iso = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6] ?? "00"}${fraction}${zone}`;
+  const parsed = new Date(iso);
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
+function pickLatestReading(
+  items: unknown[],
+): { raw: JsonRecord; recordedAt: Date } | null {
+  let best: { raw: JsonRecord; recordedAt: Date } | null = null;
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    const recordedAt = parseCloudTimestamp(item.currentTime);
+    if (!recordedAt) continue;
+    if (!best || recordedAt.getTime() >= best.recordedAt.getTime()) {
+      best = { raw: item, recordedAt };
+    }
+  }
+  return best;
+}
+
+function toFiniteNumber(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined || typeof value === "boolean") {
+    return fallback;
+  }
+  if (typeof value === "string" && value.trim() === "") return fallback;
+  const parsed =
+    typeof value === "number" ? value : Number(String(value).trim());
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function toOptionalNumber(value: unknown): number | null {
+  if (value === null || value === undefined || typeof value === "boolean") {
+    return null;
+  }
+  if (typeof value === "string" && value.trim() === "") return null;
+  const parsed =
+    typeof value === "number" ? value : Number(String(value).trim());
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function round(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function optionalText(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  return text === "" ? null : text;
+}
+
+function mapSnapshot(
+  raw: JsonRecord,
+  recordedAt: Date,
+  deviceSn: string,
+): TelemetryRow {
+  const charging = toFiniteNumber(raw.chargingCurrent);
+  const discharging = toFiniteNumber(raw.dischargingCurrent);
+  const batteryCurrent = charging - discharging;
+  const temperature = toOptionalNumber(raw.innerTemperature);
+  const rawDeviceSn = optionalText(raw.deviceSn);
+
+  return {
+    recorded_at: recordedAt.toISOString(),
+    device_sn: rawDeviceSn || deviceSn,
+    source: "tumcapp_cloud",
+    pv_w: Math.round(toFiniteNumber(raw.pvInputPower1)),
+    pv_v: round(toFiniteNumber(raw.pvInputVoltage1), 2),
+    pv_today_kwh: null,
+    grid_w: Math.round(toFiniteNumber(raw.gridPowerInputActiveTotal)),
+    grid_v: round(toFiniteNumber(raw.gridVoltageR), 2),
+    grid_hz: round(toFiniteNumber(raw.gridFrequency), 2),
+    load_w: Math.round(toFiniteNumber(raw.acOutputActivePowerTotal)),
+    load_ratio_pct: round(toFiniteNumber(raw.acOutputLoadTotal), 2),
+    battery_soc: round(toFiniteNumber(raw.batteryCapacity), 2),
+    battery_v: round(toFiniteNumber(raw.batteryVoltage), 2),
+    battery_a: round(batteryCurrent, 2),
+    battery_temp: null,
+    inverter_temp: temperature === null ? null : round(temperature, 2),
+    work_mode: optionalText(raw.workMode),
+  };
+}
+
+class TumcappClient {
+  private token = "";
+  private vrtKey = "";
+  private readonly username: string;
+  private readonly passwordMd5: string;
+  private readonly loginVrt: string;
+
+  constructor(username: string, passwordMd5: string, loginVrt: string) {
+    this.username = username;
+    this.passwordMd5 = passwordMd5;
+    this.loginVrt = loginVrt;
+  }
+
+  private absorbToken(response: Response): void {
+    const headerToken = (response.headers.get("token") ?? "").trim();
+    if (headerToken && headerToken !== this.token) {
+      this.token = headerToken;
+    }
+  }
+
+  async login(): Promise<void> {
+    const form: FormEntries = [
+      ["username", this.username],
+      ["password", this.passwordMd5],
+    ];
+    let response: Response;
+    try {
+      response = await fetchWithTimeout(`${TUMCAPP_BASE_URL}${LOGIN_PATH}`, {
+        method: "POST",
+        headers: {
+          "User-Agent": TUMCAPP_USER_AGENT,
+          "Content-Type": "application/x-www-form-urlencoded",
+          vrt: this.loginVrt,
+          token: "",
+        },
+        body: encodeForm(form),
+      });
+    } catch (error) {
+      throw new SyncError(
+        "tumcapp_unreachable",
+        "Tumcapp login request failed.",
+        504,
+        `error=${describeError(error)}`,
+      );
+    }
+    this.absorbToken(response);
+
+    if (response.status === 401 || response.status === 403) {
+      throw new SyncError(
+        "tumcapp_login_failed",
+        "Tumcapp login was rejected. Check the force-sync secrets.",
+        502,
+        `status=${response.status}`,
+      );
+    }
+    if (!response.ok) {
+      throw new SyncError(
+        "tumcapp_login_failed",
+        `Tumcapp login returned HTTP ${response.status}.`,
+        502,
+        `status=${response.status}`,
+      );
+    }
+
+    const payload = await readJsonObject(response, "login");
+    if (!isSuccessCode(payload.code)) {
+      throw new SyncError(
+        "tumcapp_login_failed",
+        `Tumcapp login failed (code=${String(payload.code ?? "unknown")}).`,
+        502,
+        `code=${String(payload.code)} message=${payloadMessage(payload)}`,
+      );
+    }
+
+    const data = payload.data;
+    if (isRecord(data)) {
+      if (typeof data.token === "string" && data.token.trim()) {
+        this.token = data.token.trim();
+      }
+      if (typeof data.vrtKey === "string" && data.vrtKey.trim()) {
+        this.vrtKey = data.vrtKey.trim();
+      }
+    }
+    if (!this.token) {
+      throw new SyncError(
+        "tumcapp_login_failed",
+        "Tumcapp login succeeded without a session token.",
+        502,
+      );
+    }
+    if (!this.vrtKey) {
+      throw new SyncError(
+        "tumcapp_login_failed",
+        "Tumcapp login succeeded without a VRT signing key.",
+        502,
+      );
+    }
+  }
+
+  private async authHeaders(form: FormEntries): Promise<Record<string, string>> {
+    return {
+      "User-Agent": TUMCAPP_USER_AGENT,
+      "Content-Type": "application/x-www-form-urlencoded",
+      token: this.token,
+      vrt: await computeVrt(this.vrtKey, form),
+    };
+  }
+
+  private async authedPost(
+    path: string,
+    form: FormEntries,
+    label: string,
+  ): Promise<JsonRecord> {
+    const body = encodeForm(form);
+    let reauthenticated = false;
+
+    while (true) {
+      let response: Response;
+      try {
+        response = await fetchWithTimeout(`${TUMCAPP_BASE_URL}${path}`, {
+          method: "POST",
+          headers: await this.authHeaders(form),
+          body,
+        });
+      } catch (error) {
+        throw new SyncError(
+          "tumcapp_unreachable",
+          `Tumcapp ${label} request failed.`,
+          504,
+          `label=${label} error=${describeError(error)}`,
+        );
+      }
+      this.absorbToken(response);
+
+      if (response.status === 401 || response.status === 403) {
+        if (reauthenticated) {
+          throw new SyncError(
+            "tumcapp_auth_failed",
+            `Tumcapp ${label} was rejected after re-login.`,
+            502,
+            `label=${label} status=${response.status}`,
+          );
+        }
+        await this.login();
+        reauthenticated = true;
+        continue;
+      }
+      if (!response.ok) {
+        throw new SyncError(
+          "tumcapp_request_failed",
+          `Tumcapp ${label} returned HTTP ${response.status}.`,
+          502,
+          `label=${label} status=${response.status}`,
+        );
+      }
+
+      const payload = await readJsonObject(response, label);
+      if (isSuccessCode(payload.code)) return payload;
+
+      if (!reauthenticated) {
+        await this.login();
+        reauthenticated = true;
+        continue;
+      }
+      throw new SyncError(
+        "tumcapp_request_failed",
+        `Tumcapp ${label} failed (code=${String(payload.code ?? "unknown")}).`,
+        502,
+        `label=${label} code=${String(payload.code)} message=${payloadMessage(payload)}`,
+      );
+    }
+  }
+
+  async discoverDeviceSn(): Promise<string> {
+    const payload = await this.authedPost(
+      DEVICE_LIST_PATH,
+      [
+        ["openPage", "1"],
+        ["pageNum", "1"],
+        ["pageSize", "20"],
+        ["groupId", "0"],
+      ],
+      "device discovery",
+    );
+    const data = payload.data;
+    const items = isRecord(data) && Array.isArray(data.list) ? data.list : null;
+    if (!items || items.length === 0) {
+      throw new SyncError(
+        "tumcapp_device_missing",
+        "Tumcapp returned no devices for this account.",
+        502,
+      );
+    }
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      const serial =
+        typeof item.deviceSn === "string" ? item.deviceSn.trim() : "";
+      if (serial) return serial;
+    }
+    throw new SyncError(
+      "tumcapp_device_missing",
+      "Tumcapp returned devices without a deviceSn.",
+      502,
+    );
+  }
+
+  async forceTransfer(deviceSn: string): Promise<void> {
+    await this.authedPost(
+      PARAM_SET_PATH,
+      [
+        ["deviceSn", deviceSn],
+        ["commands", FORCE_TRAN_COMMANDS],
+      ],
+      "setParam FORCE_TRAN",
+    );
+    await sleep(FORCE_TRAN_SYNC_DELAY_MS);
+  }
+
+  async fetchLatestSnapshot(
+    deviceSn: string,
+  ): Promise<{ raw: JsonRecord; recordedAt: Date }> {
+    const payload = await this.authedPost(
+      TELEMETRY_PATH,
+      [["deviceSn", deviceSn]],
+      "getOneHourList",
+    );
+    const data = payload.data;
+    if (!Array.isArray(data) || data.length === 0) {
+      throw new SyncError(
+        "tumcapp_no_telemetry",
+        "Tumcapp returned no telemetry snapshots for this inverter.",
+        502,
+      );
+    }
+    const best = pickLatestReading(data);
+    if (!best) {
+      throw new SyncError(
+        "tumcapp_no_valid_snapshot",
+        "Tumcapp response contained no snapshots with a valid currentTime.",
+        502,
+      );
+    }
+    return best;
+  }
+}
+
+async function claimForceSync(
+  supabase: ReturnType<typeof createClient>,
+): Promise<JsonRecord> {
+  const { data, error } = await supabase.rpc("claim_force_sync", {
+    p_cooldown_seconds: COOLDOWN_SECONDS,
+    p_window_limit: WINDOW_LIMIT,
+  });
+  if (error) {
+    throw new SyncError(
+      "database_error",
+      "Force-sync rate limiter is unavailable.",
+      500,
+      `rpc code=${error.code ?? "unknown"} message=${error.message}`,
+    );
+  }
+  let claim: unknown = data;
+  if (typeof claim === "string") {
+    try {
+      claim = JSON.parse(claim);
+    } catch {
+      claim = null;
+    }
+  }
+  if (!isRecord(claim) || typeof claim.allowed !== "boolean") {
+    throw new SyncError(
+      "database_error",
+      "Force-sync rate limiter returned an unexpected response.",
+      500,
+    );
+  }
+  return claim;
+}
+
+async function storeTelemetry(
+  supabase: ReturnType<typeof createClient>,
+  row: TelemetryRow,
+): Promise<StoredSnapshot> {
+  const { data: insertedRows, error: insertError } = await supabase
+    .from("inverter_telemetry")
+    .upsert(row, { onConflict: "recorded_at", ignoreDuplicates: true })
+    .select("id, recorded_at, source");
+  if (insertError) {
+    const isConstraintError = ["23514", "22P02", "22003"].includes(
+      insertError.code ?? "",
+    );
+    if (isConstraintError) {
+      throw new SyncError(
+        "invalid_telemetry",
+        "Cloud snapshot failed telemetry validation.",
+        502,
+        `db code=${insertError.code ?? "unknown"}`,
+      );
+    }
+    throw new SyncError(
+      "database_error",
+      "Telemetry could not be stored.",
+      500,
+      `db code=${insertError.code ?? "unknown"} message=${insertError.message}`,
+    );
+  }
+
+  const inserted = Array.isArray(insertedRows) ? insertedRows[0] : null;
+  if (inserted) {
+    return {
+      id: Number(inserted.id),
+      recorded_at: String(inserted.recorded_at),
+      source: String(inserted.source),
+      duplicate: false,
+    };
+  }
+
+  const { data: existingRows, error: lookupError } = await supabase
+    .from("inverter_telemetry")
+    .select("id, recorded_at, source")
+    .eq("recorded_at", row.recorded_at)
+    .limit(1);
+  if (lookupError) {
+    throw new SyncError(
+      "database_error",
+      "Telemetry duplicate check failed.",
+      500,
+      `db code=${lookupError.code ?? "unknown"} message=${lookupError.message}`,
+    );
+  }
+  const existing = Array.isArray(existingRows) ? existingRows[0] : null;
+  if (!existing) {
+    throw new SyncError(
+      "database_error",
+      "Telemetry row was neither inserted nor found after duplicate check.",
+      500,
+    );
+  }
+  return {
+    id: Number(existing.id),
+    recorded_at: String(existing.recorded_at),
+    source: String(existing.source),
+    duplicate: true,
+  };
+}
+
+Deno.serve(async (request: Request): Promise<Response> => {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: BASE_HEADERS });
+  }
+  if (request.method !== "POST") {
+    return respond(
+      { ok: false, error: "method_not_allowed", message: "Use POST." },
+      405,
+      { Allow: "POST, OPTIONS" },
+    );
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const serviceRoleKey = resolveServiceRoleKey();
+  const username = (Deno.env.get("TUMCAPP_USERNAME") ?? "").trim();
+  const passwordMd5 = (Deno.env.get("TUMCAPP_PASSWORD_MD5") ?? "")
+    .trim()
+    .toLowerCase();
+  const loginVrt = (Deno.env.get("TUMCAPP_LOGIN_VRT") ?? "").trim();
+  const configuredDeviceSn = (Deno.env.get("DEVICE_SN") ?? "").trim();
+
+  const missing: string[] = [];
+  if (!supabaseUrl) missing.push("SUPABASE_URL");
+  if (!serviceRoleKey) missing.push("service role key");
+  if (!username) missing.push("TUMCAPP_USERNAME");
+  if (!/^[0-9a-f]{32}$/.test(passwordMd5)) missing.push("TUMCAPP_PASSWORD_MD5");
+  if (!loginVrt) missing.push("TUMCAPP_LOGIN_VRT");
+  if (missing.length > 0) {
+    console.error(`force-sync configuration incomplete: ${missing.join(", ")}`);
+    return respond(
+      {
+        ok: false,
+        error: "server_not_configured",
+        message: "Force sync is not configured on the server yet.",
+      },
+      503,
+    );
+  }
+
+  const supabase = createClient(supabaseUrl as string, serviceRoleKey as string, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  try {
+    const claim = await claimForceSync(supabase);
+    if (claim.allowed !== true) {
+      const reason = claim.reason === "daily_limit" ? "daily_limit" : "cooldown";
+      const fallbackRetry = reason === "daily_limit" ? 3600 : COOLDOWN_SECONDS;
+      const retryAfter = clampInteger(
+        claim.retry_after_seconds,
+        fallbackRetry,
+        1,
+        reason === "daily_limit" ? 86400 : 300,
+      );
+      const minutes = Math.max(1, Math.ceil(retryAfter / 60));
+      return respond(
+        {
+          ok: false,
+          error: reason === "daily_limit" ? "daily_limit" : "rate_limited",
+          reason,
+          message:
+            reason === "daily_limit"
+              ? `Sync limit reached for this 24-hour window. Try again in about ${minutes} min.`
+              : `A sync was requested recently. Try again in ${retryAfter}s.`,
+          retry_after_seconds: retryAfter,
+        },
+        429,
+        { "Retry-After": String(retryAfter) },
+      );
+    }
+
+    const client = new TumcappClient(username, passwordMd5, loginVrt);
+    await client.login();
+    const deviceSn = configuredDeviceSn || (await client.discoverDeviceSn());
+    await client.forceTransfer(deviceSn);
+    const snapshot = await client.fetchLatestSnapshot(deviceSn);
+    const row = mapSnapshot(snapshot.raw, snapshot.recordedAt, deviceSn);
+    const stored = await storeTelemetry(supabase, row);
+
+    console.log(
+      `force-sync completed: id=${stored.id} recorded_at=${stored.recorded_at} duplicate=${stored.duplicate}`,
+    );
+    return respond({
+      ok: true,
+      snapshot: {
+        id: stored.id,
+        recorded_at: stored.recorded_at,
+        source: stored.source,
+        duplicate: stored.duplicate,
+      },
+      retry_after_seconds: COOLDOWN_SECONDS,
+    });
+  } catch (error) {
+    if (error instanceof SyncError) {
+      console.error(
+        `force-sync failed: code=${error.code} status=${error.status} detail=${error.detail}`,
+      );
+      const headers: Record<string, string> = {};
+      if (error.retryAfterSeconds) {
+        headers["Retry-After"] = String(error.retryAfterSeconds);
+      }
+      return respond(
+        {
+          ok: false,
+          error: error.code,
+          message: error.message,
+          ...(error.retryAfterSeconds
+            ? { retry_after_seconds: error.retryAfterSeconds }
+            : {}),
+        },
+        error.status,
+        headers,
+      );
+    }
+    console.error("force-sync unexpected failure:", describeError(error));
+    return respond(
+      {
+        ok: false,
+        error: "internal_error",
+        message: "Force sync failed unexpectedly. Try again later.",
+      },
+      500,
+    );
+  }
+});

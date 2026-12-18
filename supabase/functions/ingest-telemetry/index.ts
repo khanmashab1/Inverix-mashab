@@ -9,17 +9,19 @@ const BASE_HEADERS = {
 };
 
 type NumericField =
-  | "pv_power_w"
-  | "pv_voltage_v"
-  | "grid_power_w"
-  | "grid_voltage_v"
-  | "grid_frequency_hz"
-  | "load_power_w"
-  | "load_percent"
-  | "battery_voltage_v"
-  | "battery_soc_pct"
-  | "battery_current_a"
-  | "inverter_temp_c";
+  | "pv_w"
+  | "pv_v"
+  | "pv_today_kwh"
+  | "grid_w"
+  | "grid_v"
+  | "grid_hz"
+  | "load_w"
+  | "load_ratio_pct"
+  | "battery_soc"
+  | "battery_v"
+  | "battery_a"
+  | "battery_temp"
+  | "inverter_temp";
 
 type NumericRule = {
   min: number;
@@ -29,37 +31,56 @@ type NumericRule = {
   fallback: number | null;
 };
 
+const FIELD_ALIASES: Record<NumericField, string[]> = {
+  pv_w: ["pv_w", "pv_power_w"],
+  pv_v: ["pv_v", "pv_voltage_v"],
+  pv_today_kwh: ["pv_today_kwh"],
+  grid_w: ["grid_w", "grid_power_w"],
+  grid_v: ["grid_v", "grid_voltage_v"],
+  grid_hz: ["grid_hz", "grid_frequency_hz"],
+  load_w: ["load_w", "load_power_w"],
+  load_ratio_pct: ["load_ratio_pct", "load_percent"],
+  battery_soc: ["battery_soc", "battery_soc_pct"],
+  battery_v: ["battery_v", "battery_voltage_v"],
+  battery_a: ["battery_a", "battery_current_a"],
+  battery_temp: ["battery_temp"],
+  inverter_temp: ["inverter_temp", "inverter_temp_c"],
+};
+
 const NUMERIC_RULES: Record<NumericField, NumericRule> = {
-  pv_power_w: { min: 0, max: 20000, integer: true, fallback: 0 },
-  pv_voltage_v: { min: 0, max: 500, fallback: 0 },
-  grid_power_w: { min: 0, max: 20000, integer: true, fallback: 0 },
-  grid_voltage_v: { min: 0, max: 300, fallback: 0 },
-  grid_frequency_hz: { min: 0, max: 65, fallback: 0 },
-  load_power_w: { min: 0, max: 20000, integer: true, fallback: 0 },
-  load_percent: { min: 0, max: 150, fallback: 0 },
-  battery_voltage_v: { min: 0, max: 40, fallback: 0 },
-  battery_soc_pct: { min: 0, max: 100, fallback: 0 },
-  battery_current_a: { min: -200, max: 200, fallback: 0 },
-  inverter_temp_c: { min: -40, max: 150, nullable: true, fallback: null },
+  pv_w: { min: 0, max: 20000, integer: true, fallback: 0 },
+  pv_v: { min: 0, max: 500, fallback: 0 },
+  pv_today_kwh: { min: 0, max: 1000, nullable: true, fallback: null },
+  grid_w: { min: 0, max: 20000, integer: true, fallback: 0 },
+  grid_v: { min: 0, max: 300, fallback: 0 },
+  grid_hz: { min: 0, max: 65, fallback: 0 },
+  load_w: { min: 0, max: 20000, integer: true, fallback: 0 },
+  load_ratio_pct: { min: 0, max: 150, fallback: 0 },
+  battery_soc: { min: 0, max: 100, fallback: 0 },
+  battery_v: { min: 0, max: 40, fallback: 0 },
+  battery_a: { min: -200, max: 200, fallback: 0 },
+  battery_temp: { min: -40, max: 150, nullable: true, fallback: null },
+  inverter_temp: { min: -40, max: 150, nullable: true, fallback: null },
 };
 
 type TelemetryRow = {
   recorded_at: string;
+  device_sn: string;
   source: string;
-  pv_power_w: number;
-  pv_voltage_v: number;
-  grid_power_w: number;
-  grid_voltage_v: number;
-  grid_frequency_hz: number;
-  load_power_w: number;
-  load_percent: number;
-  battery_voltage_v: number;
-  battery_soc_pct: number;
-  battery_current_a: number;
-  inverter_temp_c: number | null;
-  inverter_mode: string | null;
-  fault_code: string | null;
-  raw_payload: Record<string, unknown> | null;
+  pv_w: number;
+  pv_v: number;
+  pv_today_kwh: number | null;
+  grid_w: number;
+  grid_v: number;
+  grid_hz: number;
+  load_w: number;
+  load_ratio_pct: number;
+  battery_soc: number;
+  battery_v: number;
+  battery_a: number;
+  battery_temp: number | null;
+  inverter_temp: number | null;
+  work_mode: string | null;
 };
 
 const ISO_WITH_TIMEZONE =
@@ -258,25 +279,35 @@ Deno.serve(async (request: Request): Promise<Response> => {
 
   const input = rawBody as Record<string, unknown>;
   const errors: string[] = [];
+  const pickInput = (names: string[]): unknown => {
+    for (const name of names) {
+      if (Object.prototype.hasOwnProperty.call(input, name) && input[name] !== undefined) {
+        return input[name];
+      }
+    }
+    return undefined;
+  };
 
   const recordedAt = parseRecordedAt(input.recorded_at, errors);
   const metrics = {} as Record<NumericField, number | null>;
   for (const field of Object.keys(NUMERIC_RULES) as NumericField[]) {
-    metrics[field] = parseNumeric(input[field], field, errors);
+    metrics[field] = parseNumeric(
+      pickInput(FIELD_ALIASES[field]),
+      field,
+      errors,
+    );
   }
 
+  const deviceSn =
+    parseOptionalText(pickInput(["device_sn"]), "device_sn", 64, errors) ??
+    "96322406103660";
   const source = parseOptionalText(input.source, "source", 64, errors) ?? "tumcapp_cloud";
-  const inverterMode = parseOptionalText(input.inverter_mode, "inverter_mode", 32, errors);
-  const faultCode = parseOptionalText(input.fault_code, "fault_code", 64, errors);
-
-  let rawPayload: Record<string, unknown> | null = null;
-  if (input.raw_payload !== undefined && input.raw_payload !== null) {
-    if (typeof input.raw_payload !== "object" || Array.isArray(input.raw_payload)) {
-      errors.push("raw_payload must be a JSON object or null");
-    } else {
-      rawPayload = input.raw_payload as Record<string, unknown>;
-    }
-  }
+  const workMode = parseOptionalText(
+    pickInput(["work_mode", "inverter_mode"]),
+    "work_mode",
+    32,
+    errors,
+  );
 
   if (errors.length > 0) {
     return respond(
@@ -287,21 +318,22 @@ Deno.serve(async (request: Request): Promise<Response> => {
 
   const row: TelemetryRow = {
     recorded_at: recordedAt,
+    device_sn: deviceSn,
     source,
-    pv_power_w: metrics.pv_power_w ?? 0,
-    pv_voltage_v: metrics.pv_voltage_v ?? 0,
-    grid_power_w: metrics.grid_power_w ?? 0,
-    grid_voltage_v: metrics.grid_voltage_v ?? 0,
-    grid_frequency_hz: metrics.grid_frequency_hz ?? 0,
-    load_power_w: metrics.load_power_w ?? 0,
-    load_percent: metrics.load_percent ?? 0,
-    battery_voltage_v: metrics.battery_voltage_v ?? 0,
-    battery_soc_pct: metrics.battery_soc_pct ?? 0,
-    battery_current_a: metrics.battery_current_a ?? 0,
-    inverter_temp_c: metrics.inverter_temp_c,
-    inverter_mode: inverterMode,
-    fault_code: faultCode,
-    raw_payload: rawPayload,
+    pv_w: metrics.pv_w ?? 0,
+    pv_v: metrics.pv_v ?? 0,
+    pv_today_kwh: metrics.pv_today_kwh,
+    grid_w: metrics.grid_w ?? 0,
+    grid_v: metrics.grid_v ?? 0,
+    grid_hz: metrics.grid_hz ?? 0,
+    load_w: metrics.load_w ?? 0,
+    load_ratio_pct: metrics.load_ratio_pct ?? 0,
+    battery_soc: metrics.battery_soc ?? 0,
+    battery_v: metrics.battery_v ?? 0,
+    battery_a: metrics.battery_a ?? 0,
+    battery_temp: metrics.battery_temp,
+    inverter_temp: metrics.inverter_temp,
+    work_mode: workMode,
   };
 
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
