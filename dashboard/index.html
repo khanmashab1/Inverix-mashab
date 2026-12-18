@@ -199,6 +199,23 @@
           <svg class="flow-svg flow-svg-desktop" viewBox="0 0 1120 340" role="img" aria-labelledby="flow-svg-title flow-svg-desc">
             <title id="flow-svg-title">Live inverter energy flow</title>
             <desc id="flow-svg-desc">Solar panels and the grid feed the Inverex Veyron inverter, which supplies the home and charges or discharges the battery.</desc>
+            <defs>
+              <marker id="arrow-pv" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--pv)"></polygon>
+              </marker>
+              <marker id="arrow-grid" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--grid)"></polygon>
+              </marker>
+              <marker id="arrow-battery" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--battery)"></polygon>
+              </marker>
+              <marker id="arrow-battery-rev" viewBox="0 0 10 10" refX="3" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="10,1.5 1,5 10,8.5" fill="var(--battery)"></polygon>
+              </marker>
+              <marker id="arrow-load" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--load)"></polygon>
+              </marker>
+            </defs>
             <g class="flow-sparks" aria-hidden="true">
               <circle cx="142" cy="36" r="1.4"></circle>
               <circle cx="455" cy="34" r="1.1"></circle>
@@ -217,15 +234,33 @@
               <circle cx="714" cy="160" r="1.2"></circle>
             </g>
             <g class="flow-lines" fill="none" stroke-linecap="round">
-              <path class="flow-line pv" d="M362 98 C 405 116 455 138 500 149"></path>
-              <path class="flow-line grid" d="M279 219 C 350 213 430 198 497 183"></path>
-              <path class="flow-line battery" d="M507 209 C 489 225 468 239 444 253"></path>
-              <path class="flow-line load" d="M624 172 L 822 172"></path>
+              <path class="flow-line pv" data-line="pv" d="M362 98 C 405 116 455 138 500 149" marker-end="url(#arrow-pv)"></path>
+              <path class="flow-line grid" data-line="grid" d="M279 219 C 350 213 430 198 497 183" marker-end="url(#arrow-grid)"></path>
+              <path class="flow-line battery" data-line="battery" d="M507 209 C 489 225 468 239 444 253"></path>
+              <path class="flow-line load" data-line="load" d="M624 172 L 822 172" marker-end="url(#arrow-load)"></path>
               <path class="flow-pulse pv" data-flow="pv" d="M362 98 C 405 116 455 138 500 149"></path>
               <path class="flow-pulse grid" data-flow="grid" d="M279 219 C 350 213 430 198 497 183"></path>
               <path class="flow-pulse battery" data-flow="battery-charge" d="M507 209 C 489 225 468 239 444 253"></path>
               <path class="flow-pulse battery" data-flow="battery-discharge" d="M444 253 C 468 239 489 225 507 209"></path>
               <path class="flow-pulse load" data-flow="load" d="M624 172 L 822 172"></path>
+            </g>
+            <g class="flow-watt-pills" aria-hidden="true">
+              <g class="flow-watt-pill pv" data-pill="pv" transform="translate(430, 126)">
+                <rect x="-34" y="-11" width="68" height="22" rx="11"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowPvLabel">&mdash; W &rarr;</text>
+              </g>
+              <g class="flow-watt-pill grid" data-pill="grid" transform="translate(388, 204)">
+                <rect x="-34" y="-11" width="68" height="22" rx="11"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowGridLabel">&mdash; W &rarr;</text>
+              </g>
+              <g class="flow-watt-pill battery" data-pill="battery" transform="translate(476, 232)">
+                <rect x="-34" y="-11" width="68" height="22" rx="11"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowBatteryLabel">0 W</text>
+              </g>
+              <g class="flow-watt-pill load" data-pill="load" transform="translate(723, 172)">
+                <rect x="-34" y="-11" width="68" height="22" rx="11"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowLoadLabel">&rarr; &mdash; W</text>
+              </g>
             </g>
             <g class="flow-nodes">
               <g class="flow-node node-pv" data-node-target="kpi-pv" tabindex="0" role="button" aria-label="Solar generation details">
@@ -262,7 +297,7 @@
                 <g class="node-copy node-copy-start">
                   <text class="node-label" x="484" y="264">BATTERY STORAGE</text>
                   <text class="node-value" x="484" y="296"><tspan data-bind="batterySoc">&mdash;</tspan><tspan class="node-unit">% SOC</tspan></text>
-                  <text class="node-sub" x="484" y="314"><tspan data-bind="batteryVoltage">&mdash;</tspan> V &middot; <tspan data-bind="batteryCurrent">&mdash;</tspan> (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
+                  <text class="node-sub" x="484" y="314"><tspan data-bind="batteryVoltage">&mdash;</tspan> V &middot; <tspan data-bind="batteryCurrent">&mdash;</tspan> &middot; <tspan data-bind="batteryWatts">&mdash;</tspan> (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
                   <text class="node-sub" x="484" y="330">Est. remaining: <tspan data-bind="batteryRemaining">&mdash;</tspan></text>
                 </g>
               </g>
@@ -271,9 +306,9 @@
                 <circle class="node-halo" cx="560" cy="172" r="82"></circle>
                 <circle class="node-ring" cx="560" cy="172" r="64"></circle>
                 <circle class="node-core" cx="560" cy="172" r="54"></circle>
-                <use href="#icon-activity" x="542" y="123" width="36" height="36" class="node-icon"></use>
-                <text class="inverter-name" x="560" y="190" text-anchor="middle">Inverex Veyron 4kW</text>
-                <text class="inverter-sub" x="560" y="207" text-anchor="middle"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; <tspan data-bind="inverterThermal">&mdash;</tspan></text>
+                <use href="#icon-activity" x="542" y="128" width="36" height="36" class="node-icon"></use>
+                <text class="inverter-name" x="560" y="196" text-anchor="middle">Inverex Veyron 4kW</text>
+                <text class="inverter-sub" x="560" y="212" text-anchor="middle"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; <tspan data-bind="inverterThermal">&mdash;</tspan></text>
               </g>
               <g class="flow-node node-load" data-node-target="kpi-load" tabindex="0" role="button" aria-label="Home load details">
                 <title>Home load — open load details</title>
@@ -294,15 +329,33 @@
             <title id="flow-mobile-title">Live inverter energy flow</title>
             <desc id="flow-mobile-desc">Solar panels and the grid feed the Inverex Veyron inverter, which supplies the home and charges or discharges the battery.</desc>
             <g class="flow-lines" fill="none" stroke-linecap="round">
-              <path class="flow-line pv" d="M80 87 C 108 138 141 190 170 227"></path>
-              <path class="flow-line grid" d="M306 74 C 240 105 180 160 214 226"></path>
-              <path class="flow-line battery" d="M172 322 C 158 350 140 380 122 407"></path>
-              <path class="flow-line load" d="M228 322 C 245 352 264 381 278 407"></path>
+              <path class="flow-line pv" data-line="pv" d="M80 87 C 108 138 141 190 170 227" marker-end="url(#arrow-pv)"></path>
+              <path class="flow-line grid" data-line="grid" d="M306 74 C 240 105 180 160 214 226" marker-end="url(#arrow-grid)"></path>
+              <path class="flow-line battery" data-line="battery" d="M172 322 C 158 350 140 380 122 407"></path>
+              <path class="flow-line load" data-line="load" d="M228 322 C 245 352 264 381 278 407" marker-end="url(#arrow-load)"></path>
               <path class="flow-pulse pv" data-flow="pv" d="M80 87 C 108 138 141 190 170 227"></path>
               <path class="flow-pulse grid" data-flow="grid" d="M306 74 C 240 105 180 160 214 226"></path>
               <path class="flow-pulse battery" data-flow="battery-charge" d="M172 322 C 158 350 140 380 122 407"></path>
               <path class="flow-pulse battery" data-flow="battery-discharge" d="M122 407 C 140 380 158 350 172 322"></path>
               <path class="flow-pulse load" data-flow="load" d="M228 322 C 245 352 264 381 278 407"></path>
+            </g>
+            <g class="flow-watt-pills" aria-hidden="true">
+              <g class="flow-watt-pill pv" data-pill="pv" transform="translate(125, 157)">
+                <rect x="-31" y="-10" width="62" height="20" rx="10"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowPvLabel">&mdash; W &rarr;</text>
+              </g>
+              <g class="flow-watt-pill grid" data-pill="grid" transform="translate(240, 142)">
+                <rect x="-31" y="-10" width="62" height="20" rx="10"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowGridLabel">&mdash; W &rarr;</text>
+              </g>
+              <g class="flow-watt-pill battery" data-pill="battery" transform="translate(147, 365)">
+                <rect x="-31" y="-10" width="62" height="20" rx="10"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowBatteryLabel">0 W</text>
+              </g>
+              <g class="flow-watt-pill load" data-pill="load" transform="translate(253, 365)">
+                <rect x="-31" y="-10" width="62" height="20" rx="10"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowLoadLabel">&rarr; &mdash; W</text>
+              </g>
             </g>
             <g class="flow-nodes">
               <g class="flow-node node-pv" data-node-target="kpi-pv" tabindex="0" role="button" aria-label="Solar generation details">
@@ -331,9 +384,9 @@
                 <circle class="node-halo" cx="200" cy="274" r="76"></circle>
                 <circle class="node-ring" cx="200" cy="274" r="56"></circle>
                 <circle class="node-core" cx="200" cy="274" r="48"></circle>
-                <use href="#icon-activity" x="185" y="239" width="30" height="30" class="node-icon"></use>
-                <text class="inverter-name" x="200" y="290" text-anchor="middle">Inverex Veyron 4kW</text>
-                <text class="inverter-sub" x="200" y="304" text-anchor="middle"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; <tspan data-bind="inverterThermal">&mdash;</tspan></text>
+                <use href="#icon-activity" x="185" y="242" width="30" height="30" class="node-icon"></use>
+                <text class="inverter-name" x="200" y="296" text-anchor="middle">Inverex Veyron 4kW</text>
+                <text class="inverter-sub" x="200" y="310" text-anchor="middle"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; <tspan data-bind="inverterThermal">&mdash;</tspan></text>
               </g>
               <g class="flow-node node-battery" data-node-target="kpi-battery" tabindex="0" role="button" aria-label="Battery details">
                 <circle class="node-halo" cx="104" cy="438" r="52"></circle>
@@ -344,7 +397,7 @@
                 <g class="node-copy node-copy-center">
                   <text class="node-label" x="104" y="504">BATTERY STORAGE</text>
                   <text class="node-value" x="104" y="526"><tspan data-bind="batterySoc">&mdash;</tspan><tspan class="node-unit">% SOC</tspan></text>
-                  <text class="node-sub" x="104" y="544"><tspan data-bind="batteryVoltage">&mdash;</tspan> V &middot; <tspan data-bind="batteryCurrent">&mdash;</tspan> (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
+                  <text class="node-sub" x="104" y="544"><tspan data-bind="batteryVoltage">&mdash;</tspan> V &middot; <tspan data-bind="batteryCurrent">&mdash;</tspan> &middot; <tspan data-bind="batteryWatts">&mdash;</tspan> (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
                   <text class="node-sub" x="104" y="558">Est. remaining: <tspan data-bind="batteryRemaining">&mdash;</tspan></text>
                 </g>
               </g>

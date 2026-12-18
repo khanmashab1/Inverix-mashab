@@ -154,6 +154,11 @@
     minute: "2-digit",
     second: "2-digit",
   });
+  const pktTimeOnlyFormatter = makeDateTimeFormat({
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
   const fullTimeFormatter = makeDateTimeFormat({
     dateStyle: "full",
     timeStyle: "long",
@@ -495,25 +500,29 @@
       : `Updated ${days}d ago`;
   }
 
-  function formatSyncAge(ageMinutes) {
-    if (ageMinutes === null) return "Sync: Waiting for data";
+  function formatExactAgeSeconds(ageMinutes) {
+    if (ageMinutes === null) return "waiting";
     if (ageMinutes < -2) {
-      return `Sync: In ${Math.ceil(Math.abs(ageMinutes))} min`;
+      return `in ${Math.ceil(Math.abs(ageMinutes))}m`;
     }
-    if (ageMinutes < 1) return "Sync: Just now";
-    if (ageMinutes < 60) return `Sync: ${Math.floor(ageMinutes)} min ago`;
-    const hours = Math.floor(ageMinutes / 60);
-    if (hours < 24) {
-      const minutes = Math.floor(ageMinutes % 60);
-      return minutes > 0
-        ? `Sync: ${hours}h ${minutes}m ago`
-        : `Sync: ${hours}h ago`;
-    }
+    const totalSeconds = Math.max(0, Math.floor(ageMinutes * 60));
+    if (totalSeconds < 60) return `${totalSeconds}s ago`;
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    if (totalMinutes < 60) return `${totalMinutes}m ${seconds}s ago`;
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    if (hours < 24) return `${hours}h ${minutes}m ago`;
     const days = Math.floor(hours / 24);
     const remainingHours = hours % 24;
-    return remainingHours > 0
-      ? `Sync: ${days}d ${remainingHours}h ago`
-      : `Sync: ${days}d ago`;
+    return remainingHours > 0 ? `${days}d ${remainingHours}h ago` : `${days}d ago`;
+  }
+
+  function formatSyncAge(ageMinutes, date) {
+    if (ageMinutes === null || !date || !Number.isFinite(date.getTime())) {
+      return "Sync: Waiting for data";
+    }
+    return `Sync: ${pktTimeOnlyFormatter.format(date)} PKT (${formatExactAgeSeconds(ageMinutes)})`;
   }
 
   function describeBatteryCurrent(value) {
@@ -672,18 +681,18 @@
 
     if (state.latest) {
       const date = latestDate;
-      setText(els.ageText, formatSyncAge(status.ageMinutes));
-      els.agePill.title = `Latest cloud snapshot: ${snapshotTimeFormatter.format(date)} PKT`;
+      setText(els.ageText, formatSyncAge(status.ageMinutes, date));
+      els.agePill.title = `Latest cloud snapshot: ${exactTimestamp}`;
       const rawSource = state.latest.source ? String(state.latest.source) : "";
       setText(
         els.flowSource,
         SOURCE_LABELS[rawSource] || rawSource || "Cloud telemetry",
       );
       els.flowSource.title = rawSource;
-      setText(els.flowUpdated, formatRelativeAge(status.ageMinutes));
+      setText(els.flowUpdated, `Updated ${formatExactAgeSeconds(status.ageMinutes)}`);
       setText(
         els.footerUpdated,
-        `Last snapshot ${snapshotTimeFormatter.format(date)} PKT`,
+        `Last snapshot: ${badgeTimeFormatter.format(date)} PKT`,
       );
     } else {
       setText(els.ageText, "Sync: Waiting for data");
@@ -742,6 +751,27 @@
           ? "Active"
           : "Idle";
 
+    const batteryWatts =
+      latest && batteryVoltage !== null && batteryCurrent !== null
+        ? Math.round(Math.abs(batteryVoltage * batteryCurrent))
+        : null;
+    const batteryWattsText =
+      batteryWatts === null
+        ? "\u2014"
+        : batteryCurrentInfo.flow === "charging"
+          ? `+${formatNumber(batteryWatts, 0)} W`
+          : batteryCurrentInfo.flow === "discharging"
+            ? `-${formatNumber(batteryWatts, 0)} W`
+            : "0 W";
+    const flowBatteryLabel =
+      batteryWatts === null
+        ? "0 W"
+        : batteryCurrentInfo.flow === "charging"
+          ? `\u2193 ${formatNumber(batteryWatts, 0)} W`
+          : batteryCurrentInfo.flow === "discharging"
+            ? `\u2191 ${formatNumber(batteryWatts, 0)} W`
+            : "0 W";
+
     const bindings = {
       pvPower: pvPower > 0 || latest ? formatNumber(pvPower, 0) : "\u2014",
       pvVoltage: latest ? formatNumber(latest.pv_v, 1) : "\u2014",
@@ -753,6 +783,7 @@
       batterySoc: latest ? formatNumber(batterySoc, 1) : "\u2014",
       batteryVoltage: latest ? formatNumber(batteryVoltage, 1) : "\u2014",
       batteryCurrent: batteryCurrentInfo.text,
+      batteryWatts: batteryWattsText,
       batteryFlow: batteryCurrentInfo.flow === "charging"
         ? "Charging"
         : batteryCurrentInfo.flow === "discharging"
@@ -766,6 +797,10 @@
       inverterThermal: tempInfo.label,
       inverterEfficiency: estimateEfficiency(latest),
       fanState,
+      flowPvLabel: `${latest ? formatNumber(pvPower, 0) : "\u2014"} W \u2192`,
+      flowGridLabel: `${latest ? formatNumber(gridPower, 0) : "\u2014"} W \u2192`,
+      flowBatteryLabel,
+      flowLoadLabel: `\u2192 ${latest ? formatNumber(loadPower, 0) : "\u2014"} W`,
     };
 
     document.querySelectorAll("[data-bind]").forEach((node) => {
@@ -783,6 +818,37 @@
     document.querySelectorAll("[data-flow]").forEach((path) => {
       const key = path.getAttribute("data-flow");
       path.classList.toggle("is-active", Boolean(activeFlows[key]));
+    });
+
+    const lineActive = {
+      pv: Boolean(activeFlows.pv),
+      grid: Boolean(activeFlows.grid),
+      load: Boolean(activeFlows.load),
+      battery: Boolean(activeFlows["battery-charge"] || activeFlows["battery-discharge"]),
+    };
+    document.querySelectorAll("[data-line]").forEach((line) => {
+      const key = line.getAttribute("data-line");
+      const active = Boolean(lineActive[key]);
+      line.classList.toggle("is-active", active);
+      line.classList.toggle("is-idle", !active);
+      if (key === "battery") {
+        if (activeFlows["battery-charge"]) {
+          line.setAttribute("marker-end", "url(#arrow-battery)");
+          line.removeAttribute("marker-start");
+        } else if (activeFlows["battery-discharge"]) {
+          line.setAttribute("marker-start", "url(#arrow-battery-rev)");
+          line.removeAttribute("marker-end");
+        } else {
+          line.removeAttribute("marker-end");
+          line.removeAttribute("marker-start");
+        }
+      }
+    });
+    document.querySelectorAll("[data-pill]").forEach((pill) => {
+      const key = pill.getAttribute("data-pill");
+      const active = Boolean(lineActive[key]);
+      pill.classList.toggle("is-active", active);
+      pill.classList.toggle("is-idle", !active);
     });
 
     const socClamped =
@@ -2172,9 +2238,11 @@
 
     window.setInterval(() => {
       renderHeaderStatus();
+      updateSyncButton();
+    }, 1000);
+    window.setInterval(() => {
       renderFlow(state.latest);
       renderAlerts();
-      updateSyncButton();
     }, 15000);
     window.setInterval(
       () => refreshLive(),

@@ -2668,6 +2668,64 @@ main {
   stroke: rgba(var(--load-rgb), 0.26);
 }
 
+.flow-line.is-idle {
+  opacity: 0.32;
+}
+
+.flow-watt-pill rect {
+  fill: var(--flow-core);
+  stroke: rgba(var(--node-rgb, 132, 168, 214), 0.45);
+  stroke-width: 1.2;
+}
+
+.flow-watt-pill text {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  fill: var(--text);
+  letter-spacing: -0.02em;
+}
+
+.flow-watt-pill.pv {
+  --node-rgb: var(--pv-rgb);
+}
+
+.flow-watt-pill.pv text {
+  fill: var(--pv);
+}
+
+.flow-watt-pill.grid {
+  --node-rgb: var(--grid-rgb);
+}
+
+.flow-watt-pill.grid text {
+  fill: var(--grid);
+}
+
+.flow-watt-pill.battery {
+  --node-rgb: var(--battery-rgb);
+}
+
+.flow-watt-pill.battery text {
+  fill: var(--battery);
+}
+
+.flow-watt-pill.load {
+  --node-rgb: var(--load-rgb);
+}
+
+.flow-watt-pill.load text {
+  fill: var(--load);
+}
+
+.flow-watt-pill.is-idle {
+  opacity: 0.45;
+}
+
+.flow-svg-mobile .flow-watt-pill text {
+  font-size: 8.5px;
+}
+
 .flow-pulse {
   opacity: 0;
   stroke-width: 4.4;
