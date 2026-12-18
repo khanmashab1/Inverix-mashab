@@ -1484,7 +1484,7 @@
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        interaction: { mode: "index", intersect: false },
+        interaction: { mode: "index", intersect: false, axis: "x" },
         animation: { duration: 420, easing: "easeOutQuart" },
         layout: { padding: { top: 10, right: 4, left: 0, bottom: 0 } },
         elements: {
