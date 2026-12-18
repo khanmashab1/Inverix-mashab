@@ -1,6 +1,6 @@
 # Veyron Solar Monitor
 
-End-to-end cloud monitoring for an **Inverex Veyron 4kW (24V)** solar inverter. A Python collector signs in to the Tumcapp / i.Solar cloud API, fetches the latest inverter snapshot, and posts it to a Supabase Edge Function. Supabase stores the telemetry, enforces read-only public access, and streams new rows to a static Realtime dashboard.
+End-to-end cloud monitoring for an **Inverex Veyron 4kW (24V)** solar inverter. A Python collector signs in to the Tumcapp / i.Solar cloud API, triggers a fresh inverter upload, fetches the latest snapshot, and posts it to a Supabase Edge Function. Supabase stores the telemetry, enforces read-only public access, and streams new rows to a static Realtime dashboard.
 
 ## Architecture
 
@@ -11,6 +11,7 @@ GitHub Actions (every 5 min) or local collector
 Tumcapp / i.Solar cloud API
   POST /app/api/mobile/user/login
   POST /app/api/mobile/deviceUser/getMyDevice   (optional discovery)
+  POST /app/api/mobile/paramSet/setParam        (FORCE_TRAN fresh upload)
   POST /app/api/mobile/workInfo/getOneHourList
         |
         v
@@ -213,10 +214,11 @@ Demo mode generates synthetic telemetry with `source="demo"` and does not contac
 1. Logs in to Tumcapp and stores the session `token` plus the per-session `vrtKey` returned by login.
 2. Absorbs refreshed `token` values from response headers on every request.
 3. Uses `DEVICE_SN` if set; otherwise calls `getMyDevice` and selects the first device with a `deviceSn`.
-4. Calls `getOneHourList` for that device and selects the snapshot with the latest valid `currentTime`.
-5. Maps the snapshot to the database row and posts it to the Edge Function with `x-api-key`.
-6. Retries ingest up to 2 times (3 attempts total) on network errors, timeouts, HTTP 408/425/429/5xx, or unexpected 2xx responses. HTTP 401/403 from ingest fails immediately to avoid masking a key mismatch.
-7. If a Tumcapp request returns HTTP 401/403 or a non-zero error body (including code `45099`), the collector logs in again once and retries the request. A second failure ends the run with an error.
+4. Calls `setParam` with `commands={"FORCE_TRAN":""}` to trigger a fresh inverter upload through the FC41D dongle, then waits 5 seconds for Tumcapp to publish it.
+5. Calls `getOneHourList` for that device and selects the snapshot with the latest valid `currentTime`.
+6. Maps the snapshot to the database row and posts it to the Edge Function with `x-api-key`.
+7. Retries ingest up to 2 times (3 attempts total) on network errors, timeouts, HTTP 408/425/429/5xx, or unexpected 2xx responses. HTTP 401/403 from ingest fails immediately to avoid masking a key mismatch.
+8. If a Tumcapp request returns HTTP 401/403 or a non-zero error body (including code `45099`), the collector logs in again once and retries the request. A second failure ends the run with an error.
 
 ## Tumcapp protocol and VRT signing
 
@@ -228,6 +230,7 @@ This protocol was verified against the i.Solar Android app (`uni.UNI199C480`, ve
 | --- | --- | --- |
 | Login | `POST /app/api/mobile/user/login` | `username`, `password` (MD5 hex) |
 | Device discovery | `POST /app/api/mobile/deviceUser/getMyDevice` | `openPage=1`, `pageNum=1`, `pageSize=20`, `groupId=0` |
+| Force fresh upload | `POST /app/api/mobile/paramSet/setParam` | `deviceSn=<serial>`, `commands={"FORCE_TRAN": ""}` |
 | Hourly telemetry | `POST /app/api/mobile/workInfo/getOneHourList` | `deviceSn=<serial>` |
 
 All requests use `Content-Type: application/x-www-form-urlencoded` and the mobile user agent defined in `collector/collect.py`.
@@ -235,7 +238,7 @@ All requests use `Content-Type: application/x-www-form-urlencoded` and the mobil
 ### Login VRT vs request VRT
 
 - **Login** uses the static `TUMCAPP_LOGIN_VRT` value in the `vrt` header. A static value was observed working for login only.
-- **Authenticated requests** do not use a static VRT. Each request needs a VRT computed from the exact form fields sent and the `vrtKey` returned by login.
+- **Authenticated requests** (including `setParam` `FORCE_TRAN` and `getOneHourList`) do not use a static VRT. Each request needs a VRT computed from the exact form fields sent and the `vrtKey` returned by login. For `FORCE_TRAN`, sign the JSON string value of `commands` exactly as sent (including its space, e.g. `{"FORCE_TRAN": ""}` for the default `json.dumps` formatting).
 - `TUMCAPP_DEVICE_VRT` and `TUMCAPP_DATA_VRT` are obsolete. Do not add them to `.env` or GitHub Actions.
 
 Algorithm implemented by `compute_vrt(vrt_key, form)` in `collector/collect.py`:
@@ -452,6 +455,7 @@ node --check dashboard\app.js
 | Edge returns `400 validation_error` | Timestamp lacks timezone or a metric is out of range/non-numeric. Check `details` in the response. |
 | `Tumcapp login failed (code=...)` | Check `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (must be lowercase MD5 hex, not plaintext), and `TUMCAPP_LOGIN_VRT`. |
 | Tumcapp `getOneHourList error (code=45099)` / `非法请求` | Dynamic VRT mismatch. Ensure the exact form fields are signed in insertion order with the login `vrtKey`; do not substitute static VRT values. The collector already computes this per request. |
+| Tumcapp `setParam FORCE_TRAN error (code=...)` | The force-sync command was rejected. Check the per-request VRT for the `deviceSn` + `commands` form fields and that the device is online. |
 | `getOneHourList returned no telemetry snapshots` | Inverter/cloud has no data in the current window. Verify the inverter is online, retry later, or test with `COLLECTOR_MODE=demo`. |
 | Collector logs `ReadTimeout` from Tumcapp | Transient cloud latency. Re-run the collector/workflow. |
 | Dashboard shows configuration error | Check `supabaseUrl`, `supabaseKey`, and numeric settings in `dashboard/config.js`; serve the folder over HTTP so scripts load correctly. |

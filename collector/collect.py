@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -18,7 +19,9 @@ from dotenv import load_dotenv
 TUMCAPP_BASE_URL = "https://www.tumcapp.com"
 LOGIN_PATH = "/app/api/mobile/user/login"
 DEVICE_LIST_PATH = "/app/api/mobile/deviceUser/getMyDevice"
+PARAM_SET_PATH = "/app/api/mobile/paramSet/setParam"
 TELEMETRY_PATH = "/app/api/mobile/workInfo/getOneHourList"
+FORCE_TRAN_SYNC_DELAY_SECONDS = 5
 TUMCAPP_USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 17; Pixel 7) "
     "AppleWebKit/537.36 uni-app Html5Plus/1.0"
@@ -248,7 +251,7 @@ class TumcappClient:
         *,
         label: str,
     ) -> dict[str, Any]:
-        body = urlencode(form)
+        body = urlencode(form, quote_via=quote)
         reauthenticated = False
 
         while True:
@@ -341,6 +344,24 @@ class TumcappClient:
         raise CollectorError(
             "Tumcapp device discovery returned devices without a deviceSn"
         )
+
+    def force_transfer(self, device_sn: str) -> None:
+        payload = self._authed_post(
+            PARAM_SET_PATH,
+            {
+                "deviceSn": device_sn,
+                "commands": json.dumps({"FORCE_TRAN": ""}),
+            },
+            label="setParam FORCE_TRAN",
+        )
+        logger.info(
+            "Tumcapp setParam FORCE_TRAN succeeded (code=%s, message=%s); "
+            "waiting %ds for fresh snapshot upload",
+            payload.get("code"),
+            payload_message(payload),
+            FORCE_TRAN_SYNC_DELAY_SECONDS,
+        )
+        time.sleep(FORCE_TRAN_SYNC_DELAY_SECONDS)
 
     def fetch_latest_snapshot(
         self, device_sn: str
@@ -648,6 +669,7 @@ def run() -> int:
         client.login()
         device_sn = configured_device_sn or client.discover_device_sn()
         logger.info("Using inverter deviceSn=%s", device_sn)
+        client.force_transfer(device_sn)
         raw, recorded_at = client.fetch_latest_snapshot(device_sn)
         telemetry = map_reading(raw, recorded_at)
         logger.info(
