@@ -110,6 +110,9 @@
     indigo: { name: "Slate Indigo", themeColor: "#080b1e" },
     emerald: { name: "Emerald Grid", themeColor: "#04110d" },
     light: { name: "Light Daylight", themeColor: "#e9f0f8" },
+    "isometric-house": { name: "Isometric House", themeColor: "#07101f" },
+    "blueprint-scada": { name: "Blueprint SCADA", themeColor: "#091526" },
+    "minimal-glass": { name: "Minimal Glass", themeColor: "#0f172a" },
   };
 
   const DEFAULT_SETTINGS = {
@@ -832,7 +835,13 @@
       line.classList.toggle("is-active", active);
       line.classList.toggle("is-idle", !active);
       if (key === "battery") {
-        const prefix = line.closest(".flow-svg-mobile") ? "m-" : "";
+        const prefix = line.closest(".flow-svg-mobile")
+          ? "m-"
+          : line.closest(".flow-svg-isometric")
+            ? "iso-"
+            : line.closest(".flow-svg-scada")
+              ? "scada-"
+              : "";
         if (activeFlows["battery-charge"]) {
           line.setAttribute("marker-end", `url(#${prefix}arrow-battery)`);
           line.removeAttribute("marker-start");

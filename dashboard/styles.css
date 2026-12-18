@@ -3618,3 +3618,281 @@ th {
     height: 225px;
   }
 }
+
+/* ---------- Whole-layout themes: Isometric House, Blueprint SCADA, Minimal Glass ---------- */
+
+.flow-svg-isometric,
+.flow-svg-scada,
+.flow-minimal-grid {
+  display: none;
+}
+
+.swatch-isometric {
+  background: linear-gradient(135deg, #0b182c 50%, #f59e0b 50%);
+}
+
+.swatch-scada {
+  background: linear-gradient(135deg, #091526 50%, #38bdf8 50%);
+}
+
+.swatch-minimal {
+  background: linear-gradient(135deg, #0f172a 50%, #a78bfa 50%);
+}
+
+/* 1. Isometric House */
+[data-theme="isometric-house"] {
+  --page-bg: #050b16;
+  --shell-bg: #081222;
+  --shell-border: rgba(245, 158, 11, 0.28);
+  --shell-grid: rgba(56, 189, 248, 0.055);
+  --pv: #f59e0b;
+  --pv-rgb: 245, 158, 11;
+  --battery: #14b8a6;
+  --battery-rgb: 20, 184, 166;
+  --grid: #3b82f6;
+  --grid-rgb: 59, 130, 246;
+  --load: #a855f7;
+  --load-rgb: 168, 85, 247;
+  --inverter: #38bdf8;
+  --inverter-rgb: 56, 189, 248;
+  --live: #10b981;
+  --live-rgb: 16, 185, 129;
+}
+
+[data-theme="isometric-house"] .flow-svg-desktop,
+[data-theme="isometric-house"] .flow-svg-mobile {
+  display: none !important;
+}
+
+[data-theme="isometric-house"] .flow-svg-isometric {
+  display: block;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+
+[data-theme="isometric-house"] .kpi-card {
+  border-top: 2px solid var(--pv);
+}
+
+.iso-callout rect {
+  fill: rgba(7, 16, 31, 0.88);
+  stroke: rgba(148, 197, 255, 0.28);
+  stroke-width: 1.2;
+}
+
+.iso-callout.pv rect { stroke: rgba(var(--pv-rgb), 0.55); }
+.iso-callout.battery rect { stroke: rgba(var(--battery-rgb), 0.55); }
+.iso-callout.inverter rect { stroke: rgba(var(--inverter-rgb), 0.55); }
+.iso-callout.load rect { stroke: rgba(var(--load-rgb), 0.55); }
+.iso-callout.grid rect { stroke: rgba(var(--grid-rgb), 0.55); }
+
+.iso-c-title {
+  fill: var(--muted);
+  font-family: var(--font-body);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.iso-c-val {
+  fill: var(--text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* 2. Blueprint SCADA */
+[data-theme="blueprint-scada"] {
+  --page-bg: #07111e;
+  --shell-bg: #091526;
+  --shell-border: #1e3a5f;
+  --shell-grid: rgba(56, 189, 248, 0.09);
+  --panel-glass: #0b192c;
+  --panel-border: #1e3a5f;
+  --panel-shadow: none;
+  --pv: #fbbf24;
+  --pv-rgb: 251, 191, 36;
+  --battery: #2dd4bf;
+  --battery-rgb: 45, 212, 191;
+  --grid: #38bdf8;
+  --grid-rgb: 56, 189, 248;
+  --load: #c084fc;
+  --load-rgb: 192, 132, 252;
+  --inverter: #38bdf8;
+  --inverter-rgb: 56, 189, 248;
+  --live: #34d399;
+  --live-rgb: 52, 211, 153;
+}
+
+[data-theme="blueprint-scada"] .flow-svg-desktop,
+[data-theme="blueprint-scada"] .flow-svg-mobile {
+  display: none !important;
+}
+
+[data-theme="blueprint-scada"] .flow-svg-scada {
+  display: block;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+
+[data-theme="blueprint-scada"] .app-shell,
+[data-theme="blueprint-scada"] .kpi-card,
+[data-theme="blueprint-scada"] .history-panel,
+[data-theme="blueprint-scada"] .readings-panel,
+[data-theme="blueprint-scada"] .btn,
+[data-theme="blueprint-scada"] .pill,
+[data-theme="blueprint-scada"] .status-badge {
+  border-radius: 3px;
+  box-shadow: none !important;
+  backdrop-filter: none;
+}
+
+[data-theme="blueprint-scada"] .kpi-card::before,
+[data-theme="blueprint-scada"] .kpi-card::after,
+[data-theme="blueprint-scada"] .flow-pulse {
+  filter: none !important;
+}
+
+.scada-block rect {
+  fill: #0b192c;
+  stroke: #264873;
+  stroke-width: 1.2;
+}
+
+.scada-block.node-pv rect { stroke: rgba(var(--pv-rgb), 0.7); }
+.scada-block.node-grid rect { stroke: rgba(var(--grid-rgb), 0.7); }
+.scada-block.node-inverter rect { stroke: rgba(var(--inverter-rgb), 0.8); }
+.scada-block.node-battery rect { stroke: rgba(var(--battery-rgb), 0.7); }
+.scada-block.node-load rect { stroke: rgba(var(--load-rgb), 0.7); }
+
+.scada-tag {
+  fill: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.scada-val {
+  fill: var(--text);
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.scada-sub {
+  fill: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* 3. Minimal Glass */
+[data-theme="minimal-glass"] {
+  --page-bg: #0b1120;
+  --shell-bg: #0f172a;
+  --shell-border: rgba(148, 163, 184, 0.18);
+  --shell-grid: transparent;
+  --panel-glass: rgba(30, 41, 59, 0.55);
+  --panel-border: rgba(148, 163, 184, 0.2);
+  --pv: #fbbf24;
+  --pv-rgb: 251, 191, 36;
+  --battery: #2dd4bf;
+  --battery-rgb: 45, 212, 191;
+  --grid: #60a5fa;
+  --grid-rgb: 96, 165, 250;
+  --load: #a78bfa;
+  --load-rgb: 167, 139, 250;
+  --inverter: #38bdf8;
+  --inverter-rgb: 56, 189, 248;
+  --live: #34d399;
+  --live-rgb: 52, 211, 153;
+}
+
+[data-theme="minimal-glass"] .flow-svg-desktop,
+[data-theme="minimal-glass"] .flow-svg-mobile {
+  display: none !important;
+}
+
+[data-theme="minimal-glass"] .flow-minimal-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 4px 16px;
+}
+
+.mg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+  background: var(--panel-glass);
+  backdrop-filter: blur(14px);
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease;
+}
+
+.mg-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--node-color);
+}
+
+.mg-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--node-color);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.mg-val {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.mg-val small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.mg-sub {
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.mg-pill {
+  align-self: flex-start;
+  margin-top: auto;
+  padding: 4px 10px;
+  border: 1px solid rgba(var(--node-rgb), 0.35);
+  border-radius: 999px;
+  color: var(--node-color);
+  background: rgba(var(--node-rgb), 0.1);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+@media (max-width: 960px) {
+  [data-theme="minimal-glass"] .flow-minimal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mg-inverter {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 520px) {
+  [data-theme="minimal-glass"] .flow-minimal-grid {
+    grid-template-columns: 1fr;
+  }
+}

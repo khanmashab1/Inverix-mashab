@@ -431,6 +431,248 @@
               </g>
             </g>
           </svg>
+
+          <!-- Isometric House SVG (isometric-house theme) -->
+          <svg class="flow-svg flow-svg-isometric" viewBox="0 0 1120 370" role="img" aria-label="Isometric house solar energy flow">
+            <defs>
+              <marker id="iso-arrow-pv" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--pv)"></polygon>
+              </marker>
+              <marker id="iso-arrow-grid" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--grid)"></polygon>
+              </marker>
+              <marker id="iso-arrow-battery" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--battery)"></polygon>
+              </marker>
+              <marker id="iso-arrow-battery-rev" viewBox="0 0 10 10" refX="3" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="10,1.5 1,5 10,8.5" fill="var(--battery)"></polygon>
+              </marker>
+              <marker id="iso-arrow-load" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--load)"></polygon>
+              </marker>
+              <linearGradient id="iso-roof-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#1e3a5f"></stop>
+                <stop offset="100%" stop-color="#0f1f38"></stop>
+              </linearGradient>
+              <linearGradient id="iso-solar-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.85"></stop>
+                <stop offset="100%" stop-color="#1d4ed8" stop-opacity="0.9"></stop>
+              </linearGradient>
+            </defs>
+
+            <!-- Isometric House Base & Walls -->
+            <g class="iso-house-structure" stroke="rgba(148, 197, 255, 0.25)" stroke-width="1.2">
+              <polygon points="150,275 430,335 760,265 480,210" fill="rgba(15, 32, 58, 0.72)"></polygon>
+              <polygon points="180,265 180,155 430,208 430,318" fill="rgba(12, 27, 49, 0.88)"></polygon>
+              <polygon points="430,318 430,208 720,148 720,255" fill="rgba(18, 38, 68, 0.82)"></polygon>
+              <!-- Roof -->
+              <polygon points="150,158 430,215 565,92 295,48" fill="url(#iso-roof-grad)"></polygon>
+              <polygon points="430,215 745,150 565,92" fill="rgba(22, 47, 82, 0.92)"></polygon>
+              <!-- Rooftop Solar Array -->
+              <g class="flow-node node-pv" data-node-target="kpi-pv" tabindex="0" role="button" aria-label="Solar generation details">
+                <polygon points="240,132 395,164 475,100 325,74" fill="url(#iso-solar-grad)" stroke="#7dd3fc" stroke-width="1.5"></polygon>
+                <line x1="292" y1="143" x2="375" y2="83" stroke="rgba(255,255,255,0.35)" stroke-width="1"></line>
+                <line x1="344" y1="154" x2="425" y2="91" stroke="rgba(255,255,255,0.35)" stroke-width="1"></line>
+                <line x1="282" y1="103" x2="435" y2="132" stroke="rgba(255,255,255,0.35)" stroke-width="1"></line>
+              </g>
+            </g>
+
+            <!-- Wall-mounted Inverter Unit -->
+            <g class="flow-node node-inverter" data-node-target="kpi-inverter" tabindex="0" role="button" aria-label="Inverter details">
+              <rect x="405" y="218" width="44" height="56" rx="6" fill="#0d233d" stroke="var(--inverter)" stroke-width="1.6"></rect>
+              <circle cx="427" cy="238" r="8" fill="rgba(56, 189, 248, 0.2)" stroke="var(--inverter)" stroke-width="1.2"></circle>
+              <rect x="415" y="254" width="24" height="8" rx="2" fill="rgba(52, 211, 153, 0.35)"></rect>
+            </g>
+
+            <!-- Floor-mounted Battery Bank -->
+            <g class="flow-node node-battery" data-node-target="kpi-battery" tabindex="0" role="button" aria-label="Battery details">
+              <rect x="275" y="246" width="52" height="44" rx="5" fill="#0b262a" stroke="var(--battery)" stroke-width="1.6"></rect>
+              <rect x="285" y="255" width="32" height="10" rx="2" fill="rgba(45, 212, 191, 0.25)"></rect>
+              <rect x="285" y="270" width="32" height="10" rx="2" fill="rgba(45, 212, 191, 0.45)"></rect>
+            </g>
+
+            <!-- Home Load Breaker Box -->
+            <g class="flow-node node-load" data-node-target="kpi-load" tabindex="0" role="button" aria-label="Home load details">
+              <rect x="575" y="198" width="44" height="52" rx="5" fill="#1e1538" stroke="var(--load)" stroke-width="1.6"></rect>
+              <line x1="585" y1="214" x2="609" y2="214" stroke="var(--load)" stroke-width="2"></line>
+              <line x1="585" y1="226" x2="609" y2="226" stroke="var(--load)" stroke-width="2"></line>
+              <line x1="585" y1="238" x2="609" y2="238" stroke="var(--load)" stroke-width="2"></line>
+            </g>
+
+            <!-- Utility Grid Pole on Right -->
+            <g class="flow-node node-grid" data-node-target="kpi-grid" tabindex="0" role="button" aria-label="Grid input details">
+              <line x1="920" y1="88" x2="920" y2="275" stroke="#60a5fa" stroke-width="4" stroke-linecap="round"></line>
+              <line x1="880" y1="112" x2="960" y2="112" stroke="#60a5fa" stroke-width="3" stroke-linecap="round"></line>
+              <line x1="890" y1="138" x2="950" y2="138" stroke="#60a5fa" stroke-width="2.5" stroke-linecap="round"></line>
+              <circle cx="884" cy="112" r="4" fill="#93c5fd"></circle>
+              <circle cx="956" cy="112" r="4" fill="#93c5fd"></circle>
+            </g>
+
+            <!-- Animated Cables -->
+            <g class="flow-lines" fill="none" stroke-linecap="round">
+              <path class="flow-line pv" data-line="pv" d="M365 148 L 365 200 L 405 232" marker-end="url(#iso-arrow-pv)"></path>
+              <path class="flow-line battery" data-line="battery" d="M405 256 L 327 268"></path>
+              <path class="flow-line load" data-line="load" d="M449 242 L 575 224" marker-end="url(#iso-arrow-load)"></path>
+              <path class="flow-line grid" data-line="grid" d="M884 112 C 780 120 710 210 619 224" marker-end="url(#iso-arrow-grid)"></path>
+
+              <path class="flow-pulse pv" data-flow="pv" d="M365 148 L 365 200 L 405 232"></path>
+              <path class="flow-pulse battery" data-flow="battery-charge" d="M405 256 L 327 268"></path>
+              <path class="flow-pulse battery" data-flow="battery-discharge" d="M327 268 L 405 256"></path>
+              <path class="flow-pulse load" data-flow="load" d="M449 242 L 575 224"></path>
+              <path class="flow-pulse grid" data-flow="grid" d="M884 112 C 780 120 710 210 619 224"></path>
+            </g>
+
+            <!-- Glass Callout Cards -->
+            <g class="iso-callouts">
+              <g class="iso-callout pv flow-node node-pv" data-node-target="kpi-pv" transform="translate(80, 32)">
+                <rect width="166" height="52" rx="10"></rect>
+                <text class="iso-c-title" x="14" y="21">SOLAR ARRAY</text>
+                <text class="iso-c-val" x="14" y="40"><tspan data-bind="pvPower">&mdash;</tspan> W &middot; <tspan data-bind="pvVoltage">&mdash;</tspan> V</text>
+              </g>
+              <g class="iso-callout battery flow-node node-battery" data-node-target="kpi-battery" transform="translate(70, 250)">
+                <rect width="186" height="52" rx="10"></rect>
+                <text class="iso-c-title" x="14" y="21">BATTERY (<tspan data-bind="batteryFlow">Idle</tspan>)</text>
+                <text class="iso-c-val" x="14" y="40"><tspan data-bind="batteryWatts">&mdash;</tspan> &middot; <tspan data-bind="batterySoc">&mdash;</tspan>%</text>
+              </g>
+              <g class="iso-callout inverter flow-node node-inverter" data-node-target="kpi-inverter" transform="translate(362, 294)">
+                <rect width="180" height="52" rx="10"></rect>
+                <text class="iso-c-title" x="14" y="21">INVEREX VEYRON 4kW</text>
+                <text class="iso-c-val" x="14" y="40"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C &middot; Eff <tspan data-bind="inverterEfficiency">&mdash;</tspan></text>
+              </g>
+              <g class="iso-callout load flow-node node-load" data-node-target="kpi-load" transform="translate(636, 260)">
+                <rect width="166" height="52" rx="10"></rect>
+                <text class="iso-c-title" x="14" y="21">HOME LOAD</text>
+                <text class="iso-c-val" x="14" y="40"><tspan data-bind="loadPower">&mdash;</tspan> W &middot; <tspan data-bind="loadPercent">&mdash;</tspan></text>
+              </g>
+              <g class="iso-callout grid flow-node node-grid" data-node-target="kpi-grid" transform="translate(866, 26)">
+                <rect width="176" height="52" rx="10"></rect>
+                <text class="iso-c-title" x="14" y="21">UTILITY GRID (<tspan data-bind="gridState">Standby</tspan>)</text>
+                <text class="iso-c-val" x="14" y="40"><tspan data-bind="gridPower">&mdash;</tspan> W &middot; <tspan data-bind="gridVoltage">&mdash;</tspan> V</text>
+              </g>
+            </g>
+          </svg>
+
+          <!-- Blueprint SCADA Orthogonal Schematic (blueprint-scada theme) -->
+          <svg class="flow-svg flow-svg-scada" viewBox="0 0 1120 300" role="img" aria-label="Blueprint SCADA orthogonal energy schematic">
+            <defs>
+              <marker id="scada-arrow-pv" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--pv)"></polygon>
+              </marker>
+              <marker id="scada-arrow-grid" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--grid)"></polygon>
+              </marker>
+              <marker id="scada-arrow-battery" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--battery)"></polygon>
+              </marker>
+              <marker id="scada-arrow-battery-rev" viewBox="0 0 10 10" refX="3" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="10,1.5 1,5 10,8.5" fill="var(--battery)"></polygon>
+              </marker>
+              <marker id="scada-arrow-load" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--load)"></polygon>
+              </marker>
+            </defs>
+
+            <!-- Orthogonal 90-degree Bus Lines -->
+            <g class="flow-lines" fill="none" stroke-linejoin="miter">
+              <path class="flow-line pv" data-line="pv" d="M250 75 L 470 75 L 470 115" marker-end="url(#scada-arrow-pv)"></path>
+              <path class="flow-line grid" data-line="grid" d="M250 225 L 470 225 L 470 185" marker-end="url(#scada-arrow-grid)"></path>
+              <path class="flow-line battery" data-line="battery" d="M560 190 L 560 225"></path>
+              <path class="flow-line load" data-line="load" d="M660 150 L 860 150" marker-end="url(#scada-arrow-load)"></path>
+
+              <path class="flow-pulse pv" data-flow="pv" d="M250 75 L 470 75 L 470 115"></path>
+              <path class="flow-pulse grid" data-flow="grid" d="M250 225 L 470 225 L 470 185"></path>
+              <path class="flow-pulse battery" data-flow="battery-charge" d="M560 190 L 560 225"></path>
+              <path class="flow-pulse battery" data-flow="battery-discharge" d="M560 225 L 560 190"></path>
+              <path class="flow-pulse load" data-flow="load" d="M660 150 L 860 150"></path>
+            </g>
+
+            <!-- Inline SCADA Watt Pills -->
+            <g class="flow-watt-pills" aria-hidden="true">
+              <g class="flow-watt-pill pv" data-pill="pv" transform="translate(360, 75)">
+                <rect x="-38" y="-11" width="76" height="22" rx="2"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowPvLabel">&mdash; W &rarr;</text>
+              </g>
+              <g class="flow-watt-pill grid" data-pill="grid" transform="translate(360, 225)">
+                <rect x="-38" y="-11" width="76" height="22" rx="2"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowGridLabel">&mdash; W &rarr;</text>
+              </g>
+              <g class="flow-watt-pill battery" data-pill="battery" transform="translate(560, 208)">
+                <rect x="-38" y="-11" width="76" height="22" rx="2"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowBatteryLabel">0 W</text>
+              </g>
+              <g class="flow-watt-pill load" data-pill="load" transform="translate(760, 150)">
+                <rect x="-38" y="-11" width="76" height="22" rx="2"></rect>
+                <text x="0" y="3.5" text-anchor="middle" data-bind="flowLoadLabel">&rarr; &mdash; W</text>
+              </g>
+            </g>
+
+            <!-- Rectangular SCADA Blocks -->
+            <g class="scada-blocks">
+              <g class="scada-block flow-node node-pv" data-node-target="kpi-pv" tabindex="0" role="button" transform="translate(40, 35)">
+                <rect width="210" height="80" rx="2"></rect>
+                <text class="scada-tag" x="12" y="20">BUS-01 // PV ARRAY</text>
+                <text class="scada-val" x="12" y="48"><tspan data-bind="pvPower">&mdash;</tspan> W</text>
+                <text class="scada-sub" x="12" y="67"><tspan data-bind="pvVoltage">&mdash;</tspan> V &middot; <tspan data-bind="pvToday">&mdash;</tspan> kWh</text>
+              </g>
+              <g class="scada-block flow-node node-grid" data-node-target="kpi-grid" tabindex="0" role="button" transform="translate(40, 185)">
+                <rect width="210" height="80" rx="2"></rect>
+                <text class="scada-tag" x="12" y="20">BUS-02 // GRID</text>
+                <text class="scada-val" x="12" y="48"><tspan data-bind="gridPower">&mdash;</tspan> W</text>
+                <text class="scada-sub" x="12" y="67"><tspan data-bind="gridVoltage">&mdash;</tspan> V &middot; <tspan data-bind="gridFrequency">&mdash;</tspan> Hz</text>
+              </g>
+              <g class="scada-block flow-node node-inverter" data-node-target="kpi-inverter" tabindex="0" role="button" transform="translate(460, 115)">
+                <rect width="200" height="75" rx="2"></rect>
+                <text class="scada-tag" x="12" y="20">UNIT // VEYRON 4kW</text>
+                <text class="scada-val" x="12" y="46"><tspan data-bind="inverterTemp">&mdash;</tspan>&deg;C</text>
+                <text class="scada-sub" x="12" y="64">EFF <tspan data-bind="inverterEfficiency">&mdash;</tspan> &middot; <tspan data-bind="inverterThermal">&mdash;</tspan></text>
+              </g>
+              <g class="scada-block flow-node node-battery" data-node-target="kpi-battery" tabindex="0" role="button" transform="translate(460, 225)">
+                <rect width="200" height="65" rx="2"></rect>
+                <text class="scada-tag" x="12" y="18">DC-BUS // BATTERY</text>
+                <text class="scada-val" x="12" y="41"><tspan data-bind="batterySoc">&mdash;</tspan>% <tspan class="scada-sub" data-bind="batteryWatts">&mdash;</tspan></text>
+                <text class="scada-sub" x="12" y="56"><tspan data-bind="batteryVoltage">&mdash;</tspan> V &middot; <tspan data-bind="batteryCurrent">&mdash;</tspan></text>
+              </g>
+              <g class="scada-block flow-node node-load" data-node-target="kpi-load" tabindex="0" role="button" transform="translate(860, 110)">
+                <rect width="220" height="80" rx="2"></rect>
+                <text class="scada-tag" x="12" y="20">BUS-03 // HOME LOAD</text>
+                <text class="scada-val" x="12" y="48"><tspan data-bind="loadPower">&mdash;</tspan> W</text>
+                <text class="scada-sub" x="12" y="67">LOAD <tspan data-bind="loadPercent">&mdash;</tspan> &middot; PK <tspan data-bind="loadPeak">&mdash;</tspan></text>
+              </g>
+            </g>
+          </svg>
+
+          <!-- Minimal Glass Card-Flow Layout (minimal-glass theme) -->
+          <div class="flow-minimal-grid" aria-label="Minimal glass energy flow">
+            <div class="mg-card mg-pv flow-node node-pv" data-node-target="kpi-pv" tabindex="0" role="button">
+              <div class="mg-head"><svg class="icon" aria-hidden="true"><use href="#icon-sun"></use></svg><span>Solar PV</span></div>
+              <div class="mg-val"><span data-bind="pvPower">&mdash;</span> <small>W</small></div>
+              <div class="mg-sub"><span data-bind="pvVoltage">&mdash;</span> V &middot; <span data-bind="pvToday">&mdash;</span> kWh</div>
+              <div class="mg-pill" data-bind="flowPvLabel">&mdash; W &rarr;</div>
+            </div>
+            <div class="mg-card mg-grid flow-node node-grid" data-node-target="kpi-grid" tabindex="0" role="button">
+              <div class="mg-head"><svg class="icon" aria-hidden="true"><use href="#icon-grid"></use></svg><span>Grid Input</span></div>
+              <div class="mg-val"><span data-bind="gridPower">&mdash;</span> <small>W</small></div>
+              <div class="mg-sub"><span data-bind="gridVoltage">&mdash;</span> V &middot; <span data-bind="gridFrequency">&mdash;</span> Hz</div>
+              <div class="mg-pill" data-bind="flowGridLabel">&mdash; W &rarr;</div>
+            </div>
+            <div class="mg-card mg-inverter flow-node node-inverter" data-node-target="kpi-inverter" tabindex="0" role="button">
+              <div class="mg-head"><svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg><span>Inverex Veyron 4kW</span></div>
+              <div class="mg-val"><span data-bind="inverterTemp">&mdash;</span> <small>&deg;C</small></div>
+              <div class="mg-sub">Eff <span data-bind="inverterEfficiency">&mdash;</span> &middot; <span data-bind="inverterThermal">&mdash;</span></div>
+            </div>
+            <div class="mg-card mg-battery flow-node node-battery" data-node-target="kpi-battery" tabindex="0" role="button">
+              <div class="mg-head"><svg class="icon" aria-hidden="true"><use href="#icon-battery"></use></svg><span>Battery</span></div>
+              <div class="mg-val"><span data-bind="batterySoc">&mdash;</span> <small>% SOC</small></div>
+              <div class="mg-sub"><span data-bind="batteryVoltage">&mdash;</span> V &middot; <span data-bind="batteryCurrent">&mdash;</span> &middot; <span data-bind="batteryWatts">&mdash;</span></div>
+              <div class="mg-pill" data-bind="flowBatteryLabel">0 W</div>
+            </div>
+            <div class="mg-card mg-load flow-node node-load" data-node-target="kpi-load" tabindex="0" role="button">
+              <div class="mg-head"><svg class="icon" aria-hidden="true"><use href="#icon-home"></use></svg><span>Home Load</span></div>
+              <div class="mg-val"><span data-bind="loadPower">&mdash;</span> <small>W</small></div>
+              <div class="mg-sub">Ratio <span data-bind="loadPercent">&mdash;</span> &middot; Peak <span data-bind="loadPeak">&mdash;</span></div>
+              <div class="mg-pill" data-bind="flowLoadLabel">&rarr; &mdash; W</div>
+            </div>
+          </div>
         </div>
         <div class="flow-foot">
           <span><i class="live-dot" aria-hidden="true"></i><span id="flow-source">Cloud telemetry</span></span>
@@ -616,6 +858,9 @@
       <button type="button" class="theme-option" data-theme-option="indigo"><span class="theme-swatch swatch-indigo"></span><span>Slate Indigo</span><svg class="icon"><use href="#icon-check"></use></svg></button>
       <button type="button" class="theme-option" data-theme-option="emerald"><span class="theme-swatch swatch-emerald"></span><span>Emerald Grid</span><svg class="icon"><use href="#icon-check"></use></svg></button>
       <button type="button" class="theme-option" data-theme-option="light"><span class="theme-swatch swatch-light"></span><span>Light Daylight</span><svg class="icon"><use href="#icon-check"></use></svg></button>
+      <button type="button" class="theme-option" data-theme-option="isometric-house"><span class="theme-swatch swatch-isometric"></span><span>Isometric House</span><svg class="icon"><use href="#icon-check"></use></svg></button>
+      <button type="button" class="theme-option" data-theme-option="blueprint-scada"><span class="theme-swatch swatch-scada"></span><span>Blueprint SCADA</span><svg class="icon"><use href="#icon-check"></use></svg></button>
+      <button type="button" class="theme-option" data-theme-option="minimal-glass"><span class="theme-swatch swatch-minimal"></span><span>Minimal Glass</span><svg class="icon"><use href="#icon-check"></use></svg></button>
     </div>
   </div>
 
@@ -649,6 +894,9 @@
             <option value="indigo">Slate Indigo</option>
             <option value="emerald">Emerald Grid</option>
             <option value="light">Light Daylight</option>
+            <option value="isometric-house">Isometric House</option>
+            <option value="blueprint-scada">Blueprint SCADA</option>
+            <option value="minimal-glass">Minimal Glass</option>
           </select>
         </label>
         <label class="field">
