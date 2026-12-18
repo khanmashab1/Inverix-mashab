@@ -1810,7 +1810,7 @@
           "Content-Type": "application/json",
           apikey: config.supabaseKey,
         },
-        body: "{}",
+        body: JSON.stringify({ wait_for_fresh: true }),
         signal: controller.signal,
       });
       let body = null;
@@ -1828,8 +1828,8 @@
           const date = new Date(body.snapshot.recorded_at);
           if (Number.isFinite(date.getTime())) {
             detail = body.snapshot.duplicate
-              ? `Sync complete \u2014 cloud snapshot still ${snapshotTimeFormatter.format(date)} PKT.`
-              : `Sync complete \u2014 new snapshot ${snapshotTimeFormatter.format(date)} PKT.`;
+              ? `Dongle hasn't published a newer reading yet — latest is ${snapshotTimeFormatter.format(date)} PKT.`
+              : `Fresh snapshot received (${snapshotTimeFormatter.format(date)} PKT).`;
           }
         }
         showToast(detail);

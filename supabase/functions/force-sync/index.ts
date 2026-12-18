@@ -619,6 +619,32 @@ async function claimForceSync(
   return claim;
 }
 
+async function getLatestRecordedAtMs(
+  supabase: ReturnType<typeof createClient>,
+): Promise<number | null> {
+  const { data, error } = await supabase
+    .from("inverter_telemetry")
+    .select("recorded_at")
+    .order("recorded_at", { ascending: false })
+    .limit(1);
+  if (error || !Array.isArray(data) || !data[0]?.recorded_at) {
+    return null;
+  }
+  const time = new Date(String(data[0].recorded_at)).getTime();
+  return Number.isFinite(time) ? time : null;
+}
+
+async function parseWaitForFresh(request: Request): Promise<boolean> {
+  try {
+    const text = await request.text();
+    if (!text.trim()) return false;
+    const body = JSON.parse(text) as unknown;
+    return isRecord(body) && body.wait_for_fresh === true;
+  } catch {
+    return false;
+  }
+}
+
 async function storeTelemetry(
   supabase: ReturnType<typeof createClient>,
   row: TelemetryRow,
@@ -725,6 +751,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
     );
   }
 
+  const waitForFresh = await parseWaitForFresh(request);
   const supabase = createClient(supabaseUrl as string, serviceRoleKey as string, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
@@ -757,16 +784,31 @@ Deno.serve(async (request: Request): Promise<Response> => {
       );
     }
 
+    const previousRecordedAtMs = waitForFresh
+      ? await getLatestRecordedAtMs(supabase)
+      : null;
+
     const client = new TumcappClient(username, passwordMd5, loginVrt);
     await client.login();
     const deviceSn = configuredDeviceSn || (await client.discoverDeviceSn());
     await client.forceTransfer(deviceSn);
-    const snapshot = await client.fetchLatestSnapshot(deviceSn);
+
+    let snapshot = await client.fetchLatestSnapshot(deviceSn);
+    if (waitForFresh && previousRecordedAtMs !== null) {
+      for (let attempt = 1; attempt < 3; attempt += 1) {
+        if (snapshot.recordedAt.getTime() > previousRecordedAtMs) {
+          break;
+        }
+        await sleep(FORCE_TRAN_SYNC_DELAY_MS);
+        snapshot = await client.fetchLatestSnapshot(deviceSn);
+      }
+    }
+
     const row = mapSnapshot(snapshot.raw, snapshot.recordedAt, deviceSn);
     const stored = await storeTelemetry(supabase, row);
 
     console.log(
-      `force-sync completed: id=${stored.id} recorded_at=${stored.recorded_at} duplicate=${stored.duplicate}`,
+      `force-sync completed: id=${stored.id} recorded_at=${stored.recorded_at} duplicate=${stored.duplicate} wait_for_fresh=${waitForFresh}`,
     );
     return respond({
       ok: true,
