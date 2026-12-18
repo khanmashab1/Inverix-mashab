@@ -832,11 +832,12 @@
       line.classList.toggle("is-active", active);
       line.classList.toggle("is-idle", !active);
       if (key === "battery") {
+        const prefix = line.closest(".flow-svg-mobile") ? "m-" : "";
         if (activeFlows["battery-charge"]) {
-          line.setAttribute("marker-end", "url(#arrow-battery)");
+          line.setAttribute("marker-end", `url(#${prefix}arrow-battery)`);
           line.removeAttribute("marker-start");
         } else if (activeFlows["battery-discharge"]) {
-          line.setAttribute("marker-start", "url(#arrow-battery-rev)");
+          line.setAttribute("marker-start", `url(#${prefix}arrow-battery-rev)`);
           line.removeAttribute("marker-end");
         } else {
           line.removeAttribute("marker-end");

@@ -328,11 +328,28 @@
           <svg class="flow-svg flow-svg-mobile" viewBox="0 0 400 580" role="img" aria-labelledby="flow-mobile-title flow-mobile-desc">
             <title id="flow-mobile-title">Live inverter energy flow</title>
             <desc id="flow-mobile-desc">Solar panels and the grid feed the Inverex Veyron inverter, which supplies the home and charges or discharges the battery.</desc>
+            <defs>
+              <marker id="m-arrow-pv" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--pv)"></polygon>
+              </marker>
+              <marker id="m-arrow-grid" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--grid)"></polygon>
+              </marker>
+              <marker id="m-arrow-battery" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--battery)"></polygon>
+              </marker>
+              <marker id="m-arrow-battery-rev" viewBox="0 0 10 10" refX="3" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="10,1.5 1,5 10,8.5" fill="var(--battery)"></polygon>
+              </marker>
+              <marker id="m-arrow-load" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                <polygon points="0,1.5 9,5 0,8.5" fill="var(--load)"></polygon>
+              </marker>
+            </defs>
             <g class="flow-lines" fill="none" stroke-linecap="round">
-              <path class="flow-line pv" data-line="pv" d="M80 87 C 108 138 141 190 170 227" marker-end="url(#arrow-pv)"></path>
-              <path class="flow-line grid" data-line="grid" d="M306 74 C 240 105 180 160 214 226" marker-end="url(#arrow-grid)"></path>
+              <path class="flow-line pv" data-line="pv" d="M80 87 C 108 138 141 190 170 227" marker-end="url(#m-arrow-pv)"></path>
+              <path class="flow-line grid" data-line="grid" d="M306 74 C 240 105 180 160 214 226" marker-end="url(#m-arrow-grid)"></path>
               <path class="flow-line battery" data-line="battery" d="M172 322 C 158 350 140 380 122 407"></path>
-              <path class="flow-line load" data-line="load" d="M228 322 C 245 352 264 381 278 407" marker-end="url(#arrow-load)"></path>
+              <path class="flow-line load" data-line="load" d="M228 322 C 245 352 264 381 278 407" marker-end="url(#m-arrow-load)"></path>
               <path class="flow-pulse pv" data-flow="pv" d="M80 87 C 108 138 141 190 170 227"></path>
               <path class="flow-pulse grid" data-flow="grid" d="M306 74 C 240 105 180 160 214 226"></path>
               <path class="flow-pulse battery" data-flow="battery-charge" d="M172 322 C 158 350 140 380 122 407"></path>
