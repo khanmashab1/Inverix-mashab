@@ -639,15 +639,281 @@ async function getLatestRecordedAtMs(
   return Number.isFinite(time) ? time : null;
 }
 
-async function parseWaitForFresh(request: Request): Promise<boolean> {
+type RequestFlags = {
+  waitForFresh: boolean;
+  dailySummary: boolean;
+  testAlert: boolean;
+};
+
+async function parseRequestFlags(request: Request): Promise<RequestFlags> {
   try {
     const text = await request.text();
-    if (!text.trim()) return false;
+    if (!text.trim()) {
+      return { waitForFresh: false, dailySummary: false, testAlert: false };
+    }
     const body = JSON.parse(text) as unknown;
-    return isRecord(body) && body.wait_for_fresh === true;
+    if (!isRecord(body)) {
+      return { waitForFresh: false, dailySummary: false, testAlert: false };
+    }
+    return {
+      waitForFresh: body.wait_for_fresh === true,
+      dailySummary: body.daily_summary === true,
+      testAlert: body.test_alert === true,
+    };
   } catch {
+    return { waitForFresh: false, dailySummary: false, testAlert: false };
+  }
+}
+
+const ALERT_COOLDOWN_MS = 45 * 60 * 1000;
+const DEFAULT_ALERT_TO = "khanmashab1@gmail.com,mfarooq.jadoon@gmail.com";
+const DEFAULT_ALERT_FROM = "Solar Alerts <onboarding@resend.dev>";
+
+function getAlertRecipients(): string[] {
+  const raw = (Deno.env.get("ALERT_EMAIL_TO") ?? DEFAULT_ALERT_TO).trim();
+  const list = raw
+    .split(",")
+    .map((email) => email.trim())
+    .filter(Boolean);
+  return list.length > 0 ? list : DEFAULT_ALERT_TO.split(",");
+}
+
+async function sendResendEmail(subject: string, html: string): Promise<boolean> {
+  const apiKey = (Deno.env.get("RESEND_API_KEY") ?? "").trim();
+  if (!apiKey) {
+    console.warn("RESEND_API_KEY is not set; skipping email alert.");
     return false;
   }
+  const from = (Deno.env.get("ALERT_EMAIL_FROM") ?? DEFAULT_ALERT_FROM).trim();
+  const to = getAlertRecipients();
+  try {
+    const response = await fetchWithTimeout("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ from, to, subject, html }),
+    });
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      console.error(`Resend API error (${response.status}): ${body}`);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.error("Resend request failed:", describeError(error));
+    return false;
+  }
+}
+
+async function canSendAlert(
+  supabase: ReturnType<typeof createClient>,
+  alertKey: string,
+  cooldownMs: number,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("alert_state")
+    .select("last_sent_at")
+    .eq("alert_key", alertKey)
+    .limit(1);
+  if (error) {
+    console.error(`alert_state lookup failed (${alertKey}): ${error.message}`);
+    return false;
+  }
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row?.last_sent_at) return true;
+  const lastMs = new Date(String(row.last_sent_at)).getTime();
+  return !Number.isFinite(lastMs) || Date.now() - lastMs >= cooldownMs;
+}
+
+async function markAlertSent(
+  supabase: ReturnType<typeof createClient>,
+  alertKey: string,
+  lastValue: string,
+): Promise<void> {
+  const { error } = await supabase.from("alert_state").upsert(
+    {
+      alert_key: alertKey,
+      last_sent_at: new Date().toISOString(),
+      last_value: lastValue,
+    },
+    { onConflict: "alert_key" },
+  );
+  if (error) {
+    console.error(`alert_state upsert failed (${alertKey}): ${error.message}`);
+  }
+}
+
+async function evaluateAndSendAlerts(
+  supabase: ReturnType<typeof createClient>,
+  raw: JsonRecord,
+  row: TelemetryRow,
+): Promise<void> {
+  const batteryV = toOptionalNumber(raw.batteryVoltage) ?? row.battery_v;
+  const tempC = toOptionalNumber(raw.innerTemperature) ?? row.inverter_temp;
+  const loadW = toOptionalNumber(raw.acOutputActivePowerTotal) ?? row.load_w;
+  const faultText = optionalText(raw.fault1);
+  const hasFault = faultText !== null && faultText !== "0";
+  const hasWarning = Array.isArray(raw.warning) && raw.warning.length > 0;
+
+  const triggered: Array<{ key: string; subject: string; value: string; detail: string }> = [];
+
+  if (batteryV > 0 && batteryV < 21.8) {
+    triggered.push({
+      key: "low_battery_critical",
+      subject: `CRITICAL: Low Battery Voltage (${batteryV.toFixed(1)} V)`,
+      value: `${batteryV.toFixed(1)}V`,
+      detail: `Battery voltage dropped to <b>${batteryV.toFixed(1)} V</b> (critical threshold &lt; 21.8 V).`,
+    });
+  } else if (batteryV > 0 && batteryV < 23.0) {
+    triggered.push({
+      key: "low_battery_warning",
+      subject: `WARNING: Low Battery Voltage (${batteryV.toFixed(1)} V)`,
+      value: `${batteryV.toFixed(1)}V`,
+      detail: `Battery voltage is <b>${batteryV.toFixed(1)} V</b> (warning threshold &lt; 23.0 V).`,
+    });
+  }
+
+  if (tempC !== null && tempC >= 55) {
+    triggered.push({
+      key: "high_inverter_temp",
+      subject: `WARNING: High Inverter Temp (${tempC.toFixed(1)} °C)`,
+      value: `${tempC.toFixed(1)}C`,
+      detail: `Inverter inner temperature reached <b>${tempC.toFixed(1)} &deg;C</b> (&ge; 55 &deg;C).`,
+    });
+  }
+
+  if (hasFault || hasWarning) {
+    const reason = hasFault ? `fault1=${faultText}` : `warning=${JSON.stringify(raw.warning)}`;
+    triggered.push({
+      key: "inverter_fault_warning",
+      subject: "ALERT: Inverter Fault / Warning Reported",
+      value: reason.slice(0, 120),
+      detail: `Inverter reported an active fault or warning: <code>${reason}</code>.`,
+    });
+  }
+
+  if (loadW >= 3200) {
+    triggered.push({
+      key: "high_home_load",
+      subject: `WARNING: High Home Load (${Math.round(loadW)} W)`,
+      value: `${Math.round(loadW)}W`,
+      detail: `Home load is <b>${Math.round(loadW)} W</b> (&ge; 3200 W).`,
+    });
+  }
+
+  for (const alert of triggered) {
+    if (!(await canSendAlert(supabase, alert.key, ALERT_COOLDOWN_MS))) continue;
+    const html = `
+      <div style="font-family:sans-serif;max-width:520px;line-height:1.5;color:#0f172a">
+        <h2 style="margin:0 0 8px">Inverex Veyron 4kW Alert</h2>
+        <p>${alert.detail}</p>
+        <p style="font-size:13px;color:#475569">
+          PV: ${row.pv_w} W &middot; Grid: ${row.grid_w} W &middot; Load: ${row.load_w} W &middot;
+          Battery: ${row.battery_v} V (${row.battery_soc}%) &middot; Temp: ${row.inverter_temp ?? "—"} &deg;C
+        </p>
+      </div>`;
+    const sent = await sendResendEmail(alert.subject, html);
+    if (sent) {
+      await markAlertSent(supabase, alert.key, alert.value);
+    }
+  }
+}
+
+function getPktDateInfo(now = new Date()): { dateStr: string; hour: number; dayStartIso: string } {
+  const pktMs = now.getTime() + 5 * 3600 * 1000;
+  const pkt = new Date(pktMs);
+  const year = pkt.getUTCFullYear();
+  const month = String(pkt.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(pkt.getUTCDate()).padStart(2, "0");
+  const dayStartUtcMs = Date.UTC(year, pkt.getUTCMonth(), pkt.getUTCDate()) - 5 * 3600 * 1000;
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    hour: pkt.getUTCHours(),
+    dayStartIso: new Date(dayStartUtcMs).toISOString(),
+  };
+}
+
+async function sendDailySummaryIfDue(
+  supabase: ReturnType<typeof createClient>,
+  force: boolean,
+): Promise<boolean> {
+  const pkt = getPktDateInfo();
+  if (!force && pkt.hour < 21) return false;
+
+  const summaryKey = `daily_summary_${pkt.dateStr}`;
+  if (!force) {
+    const { data: existing } = await supabase
+      .from("alert_state")
+      .select("alert_key")
+      .eq("alert_key", summaryKey)
+      .limit(1);
+    if (Array.isArray(existing) && existing.length > 0) return false;
+  }
+
+  const { data: rows, error } = await supabase
+    .from("inverter_telemetry")
+    .select("recorded_at, pv_w, load_w, battery_v, inverter_temp")
+    .gte("recorded_at", pkt.dayStartIso)
+    .order("recorded_at", { ascending: true });
+
+  if (error || !Array.isArray(rows) || rows.length === 0) {
+    if (error) console.error("Daily summary query failed:", error.message);
+    return false;
+  }
+
+  let pvWh = 0;
+  let loadWh = 0;
+  let peakLoadW = 0;
+  let minBatteryV: number | null = null;
+  let maxTempC: number | null = null;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const curr = rows[i];
+    const l = toFiniteNumber(curr.load_w);
+    if (l > peakLoadW) peakLoadW = l;
+    const bv = toOptionalNumber(curr.battery_v);
+    if (bv !== null && bv > 0 && (minBatteryV === null || bv < minBatteryV)) {
+      minBatteryV = bv;
+    }
+    const tc = toOptionalNumber(curr.inverter_temp);
+    if (tc !== null && (maxTempC === null || tc > maxTempC)) {
+      maxTempC = tc;
+    }
+    if (i > 0) {
+      const prev = rows[i - 1];
+      const dtHours =
+        (new Date(String(curr.recorded_at)).getTime() -
+          new Date(String(prev.recorded_at)).getTime()) /
+        3600000;
+      if (dtHours > 0 && dtHours <= 0.75) {
+        pvWh += ((toFiniteNumber(prev.pv_w) + toFiniteNumber(curr.pv_w)) / 2) * dtHours;
+        loadWh += ((toFiniteNumber(prev.load_w) + l) / 2) * dtHours;
+      }
+    }
+  }
+
+  const pvKwh = (pvWh / 1000).toFixed(2);
+  const loadKwh = (loadWh / 1000).toFixed(2);
+  const html = `
+    <div style="font-family:sans-serif;max-width:520px;line-height:1.6;color:#0f172a">
+      <h2 style="margin:0 0 8px">Inverex Veyron 4kW &mdash; Daily Summary (${pkt.dateStr})</h2>
+      <ul style="padding-left:18px;margin:8px 0">
+        <li><b>PV Yield:</b> ${pvKwh} kWh</li>
+        <li><b>Load Used:</b> ${loadKwh} kWh</li>
+        <li><b>Peak Load:</b> ${Math.round(peakLoadW)} W</li>
+        <li><b>Lowest Battery Voltage:</b> ${minBatteryV !== null ? minBatteryV.toFixed(1) + " V" : "—"}</li>
+        <li><b>Max Inverter Temp:</b> ${maxTempC !== null ? maxTempC.toFixed(1) + " &deg;C" : "—"}</li>
+      </ul>
+      <p style="font-size:12px;color:#64748b">Based on ${rows.length} snapshots today (Asia/Karachi).</p>
+    </div>`;
+
+  const sent = await sendResendEmail(`Daily Solar Summary (${pkt.dateStr})`, html);
+  if (sent) {
+    await markAlertSent(supabase, summaryKey, `${pvKwh}kWh/${loadKwh}kWh`);
+  }
+  return sent;
 }
 
 async function storeTelemetry(
@@ -756,10 +1022,27 @@ Deno.serve(async (request: Request): Promise<Response> => {
     );
   }
 
-  const waitForFresh = await parseWaitForFresh(request);
+  const flags = await parseRequestFlags(request);
+  const waitForFresh = flags.waitForFresh;
   const supabase = createClient(supabaseUrl as string, serviceRoleKey as string, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+
+  if (flags.testAlert) {
+    const sent = await sendResendEmail(
+      "Test Alert — Inverex Veyron 4kW Solar Monitor",
+      `<div style="font-family:sans-serif;max-width:520px;line-height:1.5;color:#0f172a">
+        <h2 style="margin:0 0 8px">Test Alert Successful</h2>
+        <p>Resend email alerting is configured and working for your Inverex Veyron 4kW dashboard.</p>
+      </div>`,
+    );
+    return respond({ ok: true, test_alert_sent: sent });
+  }
+
+  if (flags.dailySummary) {
+    const sent = await sendDailySummaryIfDue(supabase, true);
+    return respond({ ok: true, daily_summary_sent: sent });
+  }
 
   try {
     const claim = await claimForceSync(supabase);
@@ -811,6 +1094,15 @@ Deno.serve(async (request: Request): Promise<Response> => {
 
     const row = mapSnapshot(snapshot.raw, snapshot.recordedAt, deviceSn);
     const stored = await storeTelemetry(supabase, row);
+
+    if (!stored.duplicate) {
+      await evaluateAndSendAlerts(supabase, snapshot.raw, row).catch((err) =>
+        console.error("Alert evaluation failed:", describeError(err)),
+      );
+    }
+    await sendDailySummaryIfDue(supabase, false).catch((err) =>
+      console.error("Daily summary check failed:", describeError(err)),
+    );
 
     console.log(
       `force-sync completed: id=${stored.id} recorded_at=${stored.recorded_at} duplicate=${stored.duplicate} wait_for_fresh=${waitForFresh}`,
