@@ -14,7 +14,7 @@ const TUMCAPP_BASE_URL = "https://www.tumcapp.com";
 const LOGIN_PATH = "/app/api/mobile/user/login";
 const DEVICE_LIST_PATH = "/app/api/mobile/deviceUser/getMyDevice";
 const PARAM_SET_PATH = "/app/api/mobile/paramSet/setParam";
-const TELEMETRY_PATH = "/app/api/mobile/workInfo/getOneHourList";
+const TELEMETRY_PATH = "/app/api/mobile/realData/getRealByDeviceSn";
 const TUMCAPP_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 17; Pixel 7) " +
   "AppleWebKit/537.36 uni-app Html5Plus/1.0";
@@ -263,12 +263,17 @@ function parseCloudTimestamp(value: unknown): Date | null {
 }
 
 function pickLatestReading(
-  items: unknown[],
+  data: unknown,
 ): { raw: JsonRecord; recordedAt: Date } | null {
+  if (isRecord(data)) {
+    const recordedAt = parseCloudTimestamp(data.createTime);
+    return recordedAt ? { raw: data, recordedAt } : null;
+  }
+  if (!Array.isArray(data)) return null;
   let best: { raw: JsonRecord; recordedAt: Date } | null = null;
-  for (const item of items) {
+  for (const item of data) {
     if (!isRecord(item)) continue;
-    const recordedAt = parseCloudTimestamp(item.currentTime);
+    const recordedAt = parseCloudTimestamp(item.createTime);
     if (!recordedAt) continue;
     if (!best || recordedAt.getTime() >= best.recordedAt.getTime()) {
       best = { raw: item, recordedAt };
@@ -564,10 +569,10 @@ class TumcappClient {
     const payload = await this.authedPost(
       TELEMETRY_PATH,
       [["deviceSn", deviceSn]],
-      "getOneHourList",
+      "getRealByDeviceSn",
     );
     const data = payload.data;
-    if (!Array.isArray(data) || data.length === 0) {
+    if (!data || (Array.isArray(data) && data.length === 0)) {
       throw new SyncError(
         "tumcapp_no_telemetry",
         "Tumcapp returned no telemetry snapshots for this inverter.",
@@ -578,7 +583,7 @@ class TumcappClient {
     if (!best) {
       throw new SyncError(
         "tumcapp_no_valid_snapshot",
-        "Tumcapp response contained no snapshots with a valid currentTime.",
+        "Tumcapp response contained no snapshots with a valid createTime.",
         502,
       );
     }
