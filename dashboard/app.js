@@ -2158,10 +2158,11 @@
     mainEl.hidden = isHistory;
     historyEl.hidden = !isHistory;
     if (isHistory) {
+      state.historyPage = 1;
       if (window.location.hash !== "#history") {
         history.replaceState(null, "", "#history");
       }
-      loadHistoryPage(state.historyPage);
+      loadHistoryPage(1);
     } else if (window.location.hash === "#history") {
       history.replaceState(null, "", window.location.pathname + window.location.search);
     }
@@ -2190,9 +2191,54 @@
     };
   }
 
+  function getHistoryFilters() {
+    const range = byId("history-range-filter")?.value || "24h";
+    const { startIso, endIso } = getHistoryFilterRange();
+    return {
+      range,
+      startIso,
+      endIso,
+      mode: byId("history-mode-filter")?.value || "all",
+      watt: byId("history-watt-filter")?.value || "all",
+      from: byId("history-from")?.value || "",
+      to: byId("history-to")?.value || "",
+    };
+  }
+
+  function createHistoryQuery(withCount = false) {
+    const base = withCount
+      ? state.supabase
+          .from("inverter_telemetry")
+          .select(TELEMETRY_COLUMNS, { count: "exact" })
+      : state.supabase.from("inverter_telemetry").select(TELEMETRY_COLUMNS);
+    return base.order("recorded_at", { ascending: false });
+  }
+
+  function applyHistoryFilters(query, filters) {
+    let next = query;
+    if (filters.startIso) next = next.gte("recorded_at", filters.startIso);
+    if (filters.endIso) next = next.lte("recorded_at", filters.endIso);
+    if (filters.mode !== "all") next = next.eq("work_mode", filters.mode);
+    if (filters.watt === "pv_gt_0") next = next.gt("pv_w", 0);
+    if (filters.watt === "load_gt_500") next = next.gt("load_w", 500);
+    return next;
+  }
+
+  function isRangeNotSatisfiable(error) {
+    if (!error) return false;
+    return (
+      Number(error.status) === 416 ||
+      error.code === "PGRST103" ||
+      /range not satisfiable/i.test(String(error.message || ""))
+    );
+  }
+
+  function getHistoryPageSize() {
+    return Math.max(1, Math.floor(Number(state.historyPageSize) || 20));
+  }
+
   async function loadHistoryPage(page = 1) {
     if (!state.supabase) return;
-    state.historyPage = Math.max(1, page);
     const tbody = byId("history-table-body");
     const metaEl = byId("history-view-meta");
     const pageInfoEl = byId("history-page-info");
@@ -2200,84 +2246,170 @@
     const nextBtn = byId("history-next-page");
     if (!tbody) return;
 
+    state.historyPage = Math.max(1, Math.floor(Number(page) || 1));
+    const pageSize = getHistoryPageSize();
+    const filters = getHistoryFilters();
+
     tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Loading history\u2026</td></tr>';
-    const { startIso, endIso } = getHistoryFilterRange();
-    const mode = byId("history-mode-filter")?.value || "all";
-    const watt = byId("history-watt-filter")?.value || "all";
+    if (prevBtn) prevBtn.disabled = true;
+    if (nextBtn) nextBtn.disabled = true;
 
-    let query = state.supabase
-      .from("inverter_telemetry")
-      .select(TELEMETRY_COLUMNS, { count: "exact" })
-      .order("recorded_at", { ascending: false });
+    let rangeFallbackUsed = false;
+    let clampAttempts = 0;
 
-    if (startIso) query = query.gte("recorded_at", startIso);
-    if (endIso) query = query.lte("recorded_at", endIso);
-    if (mode !== "all") query = query.eq("work_mode", mode);
-    if (watt === "pv_gt_0") query = query.gt("pv_w", 0);
-    if (watt === "load_gt_500") query = query.gt("load_w", 500);
+    while (true) {
+      const from = (state.historyPage - 1) * pageSize;
+      const to = from + pageSize - 1;
+      const { data, count, error } = await applyHistoryFilters(
+        createHistoryQuery(true),
+        filters,
+      ).range(from, to);
 
-    const from = (state.historyPage - 1) * state.historyPageSize;
-    const to = from + state.historyPageSize - 1;
-    const { data, count, error } = await query.range(from, to);
+      if (error) {
+        if (
+          isRangeNotSatisfiable(error) &&
+          state.historyPage !== 1 &&
+          !rangeFallbackUsed
+        ) {
+          rangeFallbackUsed = true;
+          state.historyPage = 1;
+          continue;
+        }
+        state.historyRows = [];
+        tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Failed to load history.</td></tr>';
+        if (prevBtn) prevBtn.disabled = state.historyPage <= 1;
+        if (nextBtn) nextBtn.disabled = true;
+        return;
+      }
 
-    if (error) {
-      tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Failed to load history.</td></tr>';
+      const total = Number(count) || 0;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      if (state.historyPage > totalPages && clampAttempts < 2) {
+        clampAttempts += 1;
+        state.historyPage = totalPages;
+        continue;
+      }
+
+      const rows = (data || []).map(normalizeReading).filter(Boolean);
+      state.historyRows = rows;
+      state.historyTotal = total;
+
+      if (metaEl) {
+        setText(metaEl, `${formatNumber(total, 0)} matching record${total === 1 ? "" : "s"}`);
+      }
+      if (pageInfoEl) {
+        setText(pageInfoEl, `Page ${state.historyPage} of ${totalPages}`);
+      }
+      if (prevBtn) prevBtn.disabled = state.historyPage <= 1;
+      if (nextBtn) nextBtn.disabled = state.historyPage >= totalPages;
+
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="table-empty">No readings match the selected filters.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(readingRowHtml).join("");
       return;
     }
-
-    const rows = (data || []).map(normalizeReading).filter(Boolean);
-    state.historyRows = rows;
-    state.historyTotal = Number(count) || 0;
-    const totalPages = Math.max(1, Math.ceil(state.historyTotal / state.historyPageSize));
-
-    if (metaEl) {
-      setText(metaEl, `${formatNumber(state.historyTotal, 0)} matching record${state.historyTotal === 1 ? "" : "s"}`);
-    }
-    if (pageInfoEl) {
-      setText(pageInfoEl, `Page ${state.historyPage} of ${totalPages}`);
-    }
-    if (prevBtn) prevBtn.disabled = state.historyPage <= 1;
-    if (nextBtn) nextBtn.disabled = state.historyPage >= totalPages;
-
-    if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="table-empty">No readings match the selected filters.</td></tr>';
-      return;
-    }
-    tbody.innerHTML = rows.map(readingRowHtml).join("");
   }
 
-  function exportHistoryCsv() {
-    if (!state.historyRows.length) {
-      showToast("No rows on this page to export.", "warn");
-      return;
+  function csvCell(value) {
+    if (value === null || value === undefined) return "";
+    const text = String(value);
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+
+  function pktDateStamp(ms = Date.now()) {
+    const pkt = new Date(ms + 5 * 3600000);
+    const year = pkt.getUTCFullYear();
+    const month = String(pkt.getUTCMonth() + 1).padStart(2, "0");
+    const day = String(pkt.getUTCDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  function historyExportFilename(filters) {
+    if (filters.range === "custom") {
+      const from = (filters.from || "start").replace(/[^0-9A-Za-z_-]/g, "-");
+      const to = (filters.to || "end").replace(/[^0-9A-Za-z_-]/g, "-");
+      return `inverex-telemetry-custom-${from}-to-${to}.csv`;
     }
-    const headers = [
-      "recorded_at",
-      "work_mode",
-      "pv_w",
-      "pv_v",
-      "grid_w",
-      "grid_v",
-      "grid_hz",
-      "load_w",
-      "load_ratio_pct",
-      "battery_soc",
-      "battery_v",
-      "battery_a",
-      "inverter_temp",
-      "battery_temp",
-    ];
-    const lines = [headers.join(",")];
-    for (const row of state.historyRows) {
-      lines.push(headers.map((h) => JSON.stringify(row[h] ?? "")).join(","));
+    const range = (filters.range || "24h").replace(/[^0-9A-Za-z_-]/g, "-");
+    return `inverex-telemetry-${range}-${pktDateStamp()}.csv`;
+  }
+
+  async function fetchAllHistoryForExport(filters) {
+    const batchSize = 1000;
+    const rows = [];
+    let offset = 0;
+    while (true) {
+      const { data, error } = await applyHistoryFilters(
+        createHistoryQuery(false),
+        filters,
+      ).range(offset, offset + batchSize - 1);
+      if (error) {
+        if (isRangeNotSatisfiable(error) && offset > 0) break;
+        throw new Error(error.message || "History export query failed.");
+      }
+      const batch = Array.isArray(data) ? data : [];
+      rows.push(...batch);
+      if (batch.length < batchSize) break;
+      offset += batchSize;
     }
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `veyron-history-page-${state.historyPage}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+    return rows;
+  }
+
+  async function exportHistoryCsv() {
+    const button = byId("export-csv-button");
+    const originalLabel = button ? button.textContent : "Export CSV";
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Exporting...";
+    }
+    try {
+      const filters = getHistoryFilters();
+      const rows = await fetchAllHistoryForExport(filters);
+      if (!rows.length) {
+        showToast("No readings match the selected filters to export.", "warn");
+        return;
+      }
+      const headers = [
+        "recorded_at",
+        "work_mode",
+        "pv_w",
+        "pv_v",
+        "grid_w",
+        "grid_v",
+        "grid_hz",
+        "load_w",
+        "load_ratio_pct",
+        "battery_soc",
+        "battery_v",
+        "battery_a",
+        "inverter_temp",
+        "battery_temp",
+      ];
+      const lines = [headers.join(",")];
+      for (const row of rows) {
+        lines.push(headers.map((header) => csvCell(row[header] ?? "")).join(","));
+      }
+      const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = historyExportFilename(filters);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Exported ${formatNumber(rows.length, 0)} readings.`);
+    } catch (error) {
+      console.error("History CSV export failed:", error);
+      showToast("Failed to load history for export. Try again.", "error");
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = originalLabel;
+      }
+    }
   }
 
   function bindEvents() {
@@ -2297,6 +2429,7 @@
       const toWrap = byId("history-to-wrap");
       if (fromWrap) fromWrap.hidden = !isCustom;
       if (toWrap) toWrap.hidden = !isCustom;
+      state.historyPage = 1;
       loadHistoryPage(1);
     };
     ["history-range-filter", "history-from", "history-to", "history-mode-filter", "history-watt-filter"].forEach(

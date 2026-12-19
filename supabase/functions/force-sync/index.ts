@@ -14,14 +14,17 @@ const TUMCAPP_BASE_URL = "https://www.tumcapp.com";
 const LOGIN_PATH = "/app/api/mobile/user/login";
 const DEVICE_LIST_PATH = "/app/api/mobile/deviceUser/getMyDevice";
 const PARAM_SET_PATH = "/app/api/mobile/paramSet/setParam";
+const GROUP_SYNC_PATH = "/app/api/mobile/groupUser/synchronization";
 const TELEMETRY_PATH = "/app/api/mobile/realData/getRealByDeviceSn";
 const TUMCAPP_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 17; Pixel 7) " +
   "AppleWebKit/537.36 uni-app Html5Plus/1.0";
-const FORCE_TRAN_COMMANDS = '{"FORCE_TRAN": ""}';
+const FORCE_TRAN_COMMANDS = '{"FORCE_TRAN":"0"}';
+const DEFAULT_GROUP_ID = "15997";
 const COOLDOWN_SECONDS = 30;
 const WINDOW_LIMIT = 350;
-const FORCE_TRAN_SYNC_DELAY_MS = 5000;
+const HANDSHAKE_SETTLE_MS = 2500;
+const FRESH_RETRY_DELAY_MS = 3500;
 const CLOUD_TIMEOUT_MS = 20000;
 
 type JsonRecord = Record<string, unknown>;
@@ -163,7 +166,11 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CLOUD_TIMEOUT_MS);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, {
+      ...init,
+      cache: "no-store",
+      signal: controller.signal,
+    });
   } finally {
     clearTimeout(timer);
   }
@@ -551,8 +558,61 @@ class TumcappClient {
     );
   }
 
-  async forceTransfer(deviceSn: string): Promise<void> {
-    await this.authedPost(
+  private async bestEffortWakePost(
+    path: string,
+    form: FormEntries,
+    label: string,
+  ): Promise<void> {
+    const body = encodeForm(form);
+    try {
+      const response = await fetchWithTimeout(`${TUMCAPP_BASE_URL}${path}`, {
+        method: "POST",
+        headers: await this.authHeaders(form),
+        body,
+      });
+      this.absorbToken(response);
+
+      let text = "";
+      try {
+        text = await response.text();
+      } catch {
+        // Response details are best-effort; the warning below still fires.
+      }
+      let payload: JsonRecord | null = null;
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (isRecord(parsed)) payload = parsed;
+      } catch {
+        // Non-JSON wake responses are logged below.
+      }
+
+      const code = payload ? String(payload.code ?? "unknown") : "unknown";
+      const message = payload
+        ? payloadMessage(payload)
+        : text.trim().slice(0, 200);
+      const accepted =
+        response.ok && payload !== null && isSuccessCode(payload.code);
+      if (accepted) {
+        console.log(
+          `force-sync wake ${label} accepted: status=${response.status} code=${code} message="${message}"`,
+        );
+      } else {
+        console.warn(
+          `force-sync wake ${label} rejected: status=${response.status} code=${code} message="${message}"`,
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `force-sync wake ${label} failed: ${describeError(error)}`,
+      );
+    }
+  }
+
+  async runLiveSyncHandshake(
+    deviceSn: string,
+    groupId: string,
+  ): Promise<void> {
+    await this.bestEffortWakePost(
       PARAM_SET_PATH,
       [
         ["deviceSn", deviceSn],
@@ -560,7 +620,11 @@ class TumcappClient {
       ],
       "setParam FORCE_TRAN",
     );
-    await sleep(FORCE_TRAN_SYNC_DELAY_MS);
+    await this.bestEffortWakePost(
+      GROUP_SYNC_PATH,
+      [["id", groupId]],
+      "groupUser synchronization",
+    );
   }
 
   async fetchLatestSnapshot(
@@ -1003,6 +1067,8 @@ Deno.serve(async (request: Request): Promise<Response> => {
     .toLowerCase();
   const loginVrt = (Deno.env.get("TUMCAPP_LOGIN_VRT") ?? "").trim();
   const configuredDeviceSn = (Deno.env.get("DEVICE_SN") ?? "").trim();
+  const configuredGroupId = (Deno.env.get("TUMCAPP_GROUP_ID") ?? "").trim();
+  const groupId = configuredGroupId || DEFAULT_GROUP_ID;
 
   const missing: string[] = [];
   if (!supabaseUrl) missing.push("SUPABASE_URL");
@@ -1079,15 +1145,19 @@ Deno.serve(async (request: Request): Promise<Response> => {
     const client = new TumcappClient(username, passwordMd5, loginVrt);
     await client.login();
     const deviceSn = configuredDeviceSn || (await client.discoverDeviceSn());
-    await client.forceTransfer(deviceSn);
+
+    if (waitForFresh) {
+      await client.runLiveSyncHandshake(deviceSn, groupId);
+      await sleep(HANDSHAKE_SETTLE_MS);
+    }
 
     let snapshot = await client.fetchLatestSnapshot(deviceSn);
     if (waitForFresh && previousRecordedAtMs !== null) {
-      for (let attempt = 1; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
         if (snapshot.recordedAt.getTime() > previousRecordedAtMs) {
           break;
         }
-        await sleep(FORCE_TRAN_SYNC_DELAY_MS);
+        await sleep(FRESH_RETRY_DELAY_MS);
         snapshot = await client.fetchLatestSnapshot(deviceSn);
       }
     }

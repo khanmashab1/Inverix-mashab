@@ -1,6 +1,6 @@
 # Veyron Solar Monitor
 
-End-to-end cloud monitoring for an **Inverex Veyron 4kW (24V)** solar inverter. An external scheduler calls the `force-sync` Supabase Edge Function every 5 minutes; it signs in to the Tumcapp / i.Solar cloud API, triggers a fresh inverter upload, fetches the latest snapshot, and stores it in Supabase. Supabase enforces read-only public access and streams new rows to an installable Realtime PWA dashboard. The dashboard's **Sync Now** button uses the same rate-limited `force-sync` function, and the Python collector remains as an optional manual backup.
+End-to-end cloud monitoring for an **Inverex Veyron 4kW (24V)** solar inverter. An external scheduler calls the `force-sync` Supabase Edge Function every 5 minutes; scheduled calls read the latest cloud snapshot without waking the inverter, while manual **Sync Now** calls run the same wake handshake as the official i.Solar app. Supabase enforces read-only public access and streams new rows to an installable Realtime PWA dashboard. The Python collector remains as an optional manual backup.
 
 ## Architecture
 
@@ -11,9 +11,11 @@ cron-job.org (every 5 min) -> POST /functions/v1/force-sync
         v
 Tumcapp / i.Solar cloud API
   POST /app/api/mobile/user/login
-  POST /app/api/mobile/deviceUser/getMyDevice   (optional discovery)
-  POST /app/api/mobile/paramSet/setParam        (FORCE_TRAN fresh upload)
-  POST /app/api/mobile/workInfo/getOneHourList
+  POST /app/api/mobile/deviceUser/getMyDevice         (optional discovery)
+  POST /app/api/mobile/realData/getRealByDeviceSn     (latest snapshot)
+  POST /app/api/mobile/paramSet/setParam              (Sync Now only: FORCE_TRAN "0")
+  POST /app/api/mobile/groupUser/synchronization      (Sync Now only: group wake)
+  POST /app/api/mobile/workInfo/getOneHourList        (manual backup collector)
         |
         v
 Supabase Edge Functions
@@ -77,10 +79,10 @@ inverter/
 - Dashboard config: `dashboard/config.js` (uses the publishable key, safe for browser use with RLS).
 - The telemetry migrations (`20261217164445`, `20261218040630`, `20261218061133`) and both Edge Functions are applied/deployed on this project. The functions are deployed with JWT verification disabled because they perform their own request validation / rate limiting.
 - The Edge Function secret `INGEST_API_KEY` is configured; live ingest, duplicate handling, and unauthorized-key rejection were verified end to end.
-- `force-sync` is deployed with the global 30-second / 350-per-24-hour limiter, but live polling returns `503 server_not_configured` until `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5`, and `TUMCAPP_LOGIN_VRT` (and optionally `DEVICE_SN`) are set as Supabase secrets.
+- `force-sync` is deployed with the global 30-second / 350-per-24-hour limiter and the Tumcapp secrets are configured. Live scheduled polling (`wait_for_fresh` false or omitted) and the manual Sync Now wake handshake (`wait_for_fresh: true`) were verified end to end.
 - The dashboard is an installable PWA with dark, indigo, emerald, and light themes, a combined four-series chart, live KPI cards, alerts/settings dialogs, and a global sync cooldown.
 - Vercel serves the static `dashboard/` output from `dist/`; no build step is required.
-- The scheduled GitHub Actions trigger has been removed. Remaining deployment step: configure the external cron-job.org 5-minute job and the Tumcapp Supabase secrets (see **External scheduler (cron-job.org)**).
+- The scheduled GitHub Actions trigger has been removed; polling is driven by an external 5-minute schedule (see **External scheduler (cron-job.org)**).
 
 ## Data mapping
 
@@ -150,7 +152,7 @@ supabase secrets list --project-ref xrohmfycclswuuqcmeoz
 Notes:
 
 - `supabase/functions/.env` is gitignored and contains the project-wide Edge secrets: `INGEST_API_KEY` plus the Tumcapp credentials used by `force-sync`.
-- `force-sync` secrets: `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (32-character lowercase MD5 hex), `TUMCAPP_LOGIN_VRT`, and optionally `DEVICE_SN`. If `DEVICE_SN` is blank, the function discovers the first device returned by `getMyDevice`. Both functions can read project-wide secrets, so keep the file private.
+- `force-sync` secrets: `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (32-character lowercase MD5 hex), `TUMCAPP_LOGIN_VRT`, and optionally `DEVICE_SN` and `TUMCAPP_GROUP_ID` (defaults to `15997`). If `DEVICE_SN` is blank, the function discovers the first device returned by `getMyDevice`. Both functions can read project-wide secrets, so keep the file private.
 - If `supabase link` or `db push` asks for a database password, get it from **Supabase Dashboard → Project Settings → Database**.
 - Do not run `supabase db push` unless the local migration history matches the remote project; the local migration filenames (`20261217164445`, `20261218040630`, `20261218061133`) match the applied history on `hassam-pos`. For a fresh project, copy `.env.example` to `.env`, copy `supabase/functions/.env.example` to `supabase/functions/.env`, and replace all placeholders first.
 - Setting or changing a function secret takes effect immediately; no redeploy is required.
@@ -161,7 +163,7 @@ Notes:
 1. Open **Supabase Dashboard → project `hassam-pos` → Edge Functions → Secrets**:
    <https://supabase.com/dashboard/project/xrohmfycclswuuqcmeoz/functions/secrets>
 2. Add `INGEST_API_KEY` with the exact 64-character value stored in the root `.env` file.
-3. Add `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5`, `TUMCAPP_LOGIN_VRT`, and optionally `DEVICE_SN` for `force-sync`.
+3. Add `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5`, `TUMCAPP_LOGIN_VRT`, and optionally `DEVICE_SN` and `TUMCAPP_GROUP_ID` (default `15997`) for `force-sync`.
 4. Save. No redeploy is needed.
 
 The migrations can also be pasted into the Supabase SQL Editor on a fresh project:
@@ -256,15 +258,17 @@ This protocol was verified against the i.Solar Android app (`uni.UNI199C480`, ve
 | --- | --- | --- |
 | Login | `POST /app/api/mobile/user/login` | `username`, `password` (MD5 hex) |
 | Device discovery | `POST /app/api/mobile/deviceUser/getMyDevice` | `openPage=1`, `pageNum=1`, `pageSize=20`, `groupId=0` |
-| Force fresh upload | `POST /app/api/mobile/paramSet/setParam` | `deviceSn=<serial>`, `commands={"FORCE_TRAN": ""}` |
-| Hourly telemetry | `POST /app/api/mobile/workInfo/getOneHourList` | `deviceSn=<serial>` |
+| Force fresh upload | `POST /app/api/mobile/paramSet/setParam` | `deviceSn=<serial>`, `commands={"FORCE_TRAN":"0"}` (Sync Now) or `{"FORCE_TRAN": ""}` (collector) |
+| Group wake | `POST /app/api/mobile/groupUser/synchronization` | `id=<group id>` (default `15997`, Sync Now only) |
+| Latest snapshot | `POST /app/api/mobile/realData/getRealByDeviceSn` | `deviceSn=<serial>` |
+| Hourly telemetry | `POST /app/api/mobile/workInfo/getOneHourList` | `deviceSn=<serial>` (collector) |
 
 All requests use `Content-Type: application/x-www-form-urlencoded` and the mobile user agent defined in `collector/collect.py`.
 
 ### Login VRT vs request VRT
 
 - **Login** uses the static `TUMCAPP_LOGIN_VRT` value in the `vrt` header. A static value was observed working for login only.
-- **Authenticated requests** (including `setParam` `FORCE_TRAN` and `getOneHourList`) do not use a static VRT. Each request needs a VRT computed from the exact form fields sent and the `vrtKey` returned by login. For `FORCE_TRAN`, sign the JSON string value of `commands` exactly as sent (including its space, e.g. `{"FORCE_TRAN": ""}` for the default `json.dumps` formatting).
+- **Authenticated requests** (including `setParam` `FORCE_TRAN`, `groupUser/synchronization`, `getRealByDeviceSn`, and `getOneHourList`) do not use a static VRT. Each request needs a VRT computed from the exact form fields sent and the `vrtKey` returned by login. Sign the JSON string value of `commands` exactly as sent: `force-sync` manual wakes send `{"FORCE_TRAN":"0"}`, while the collector sends `{"FORCE_TRAN": ""}`.
 - `TUMCAPP_DEVICE_VRT` and `TUMCAPP_DATA_VRT` are obsolete. Do not add them to `.env` or GitHub Actions.
 
 Algorithm implemented by `compute_vrt(vrt_key, form)` in `collector/collect.py`:
@@ -343,15 +347,22 @@ Endpoint: `POST https://xrohmfycclswuuqcmeoz.supabase.co/functions/v1/force-sync
 Request:
 
 - Headers: `Content-Type: application/json`, `apikey: <publishable key>` (the dashboard sends this from `config.js`; no user JWT is required because JWT verification is disabled).
-- Body: `{}`.
+- Body for scheduled read-only calls: `{}` (or no body). Body for manual **Sync Now**: `{"wait_for_fresh": true}`.
 - `OPTIONS` returns `204` with CORS headers; other methods return `405 method_not_allowed`.
 
 Behavior:
 
 1. Claims a global slot through the `claim_force_sync(p_cooldown_seconds := 30, p_window_limit := 350)` RPC. The slot is consumed before contacting Tumcapp.
-2. Signs in to Tumcapp, resolves the device serial from `DEVICE_SN` or `getMyDevice`, sends `setParam` commands `{"FORCE_TRAN": ""}`, and waits 5 seconds for the dongle to publish.
-3. Fetches `getOneHourList`, selects the newest valid `currentTime` (PKT when no offset is present), maps the snapshot to the new telemetry columns (`pv_today_kwh` and `battery_temp` stay `null`), and upserts it into `inverter_telemetry`.
-4. Returns:
+2. Signs in to Tumcapp and resolves the device serial from `DEVICE_SN` or `getMyDevice`.
+3. If and only if `wait_for_fresh === true`, runs the manual wake handshake best-effort:
+   - `POST /app/api/mobile/paramSet/setParam` with `deviceSn=<serial>` and `commands={"FORCE_TRAN":"0"}`.
+   - `POST /app/api/mobile/groupUser/synchronization` with `id=<TUMCAPP_GROUP_ID or 15997>`.
+   - Each wake call reuses the session token, mobile `User-Agent`, and per-request VRT signing. HTTP status and `code` / `message` are logged for both accepted and rejected responses. A failed, timed-out, or non-zero-code wake call logs a warning and never aborts the sync.
+   - Waits 2.5 seconds before reading telemetry.
+4. Fetches `getRealByDeviceSn`, selects the newest valid `createTime` (PKT when no offset is present), maps the snapshot to the telemetry columns (`pv_today_kwh` and `battery_temp` stay `null`), and upserts it into `inverter_telemetry`. For manual `wait_for_fresh` calls, if `createTime` is not newer than the previous `recorded_at` in the database, it retries `getRealByDeviceSn` up to 2 more times, 3.5 seconds apart.
+5. Scheduled calls (`wait_for_fresh` false or omitted) never send `FORCE_TRAN` or `synchronization`; the 5-minute cron-job.org poll stays read-only.
+6. Non-duplicate rows run Resend alert evaluation with the 45-minute per-alert cooldown stored in `public.alert_state`; the 9:00 PM PKT daily summary remains unchanged.
+7. Returns:
 
 ```json
 {
@@ -371,7 +382,7 @@ Responses and errors:
 - Missing secrets or Supabase server credentials → `503 server_not_configured`, logged server-side without exposing secret names to the browser.
 - Cooldown active (30 seconds between allowed requests) → `429 rate_limited` with `Retry-After` and `retry_after_seconds`.
 - More than 350 allowed requests in a rolling 24-hour window → `429 daily_limit` with `Retry-After`; the window is global to the project and stored in `public.force_sync_state`. The 5-minute cron job uses 288 calls/day, leaving room for about 62 manual **Sync Now** requests before the limit.
-- Tumcapp login/auth/device/telemetry/signing failures, timeouts, non-JSON responses, or telemetry constraint failures → `502`/`504` with an error code such as `tumcapp_login_failed`, `tumcapp_request_failed`, `tumcapp_unreachable`, or `tumcapp_no_telemetry`; database failures → `500 database_error`.
+- Tumcapp login/auth/device/telemetry/signing failures, timeouts, non-JSON responses, or telemetry constraint failures → `502`/`504` with an error code such as `tumcapp_login_failed`, `tumcapp_request_failed`, `tumcapp_unreachable`, or `tumcapp_no_telemetry`; database failures → `500 database_error`. Manual wake-call failures are logged as warnings and do not fail the request; `getRealByDeviceSn` errors still do.
 - The endpoint is intentionally public and unauthenticated at the user level, like the dashboard. Its protections are the secrets requirement, the global rate limiter, CORS headers, and the publishable key configuration; do not remove the rate-limit RPC call. `public.force_sync_state` and `public.claim_force_sync` are revoked from `anon` and `authenticated`.
 
 Required Supabase secrets (project-wide, shared with all functions):
@@ -382,6 +393,7 @@ Required Supabase secrets (project-wide, shared with all functions):
 | `TUMCAPP_PASSWORD_MD5` | Yes | Lowercase 32-character MD5 hex of the Tumcapp password |
 | `TUMCAPP_LOGIN_VRT` | Yes | Static `vrt` header used for login |
 | `DEVICE_SN` | No | Inverter serial; when omitted the first device from `getMyDevice` is used |
+| `TUMCAPP_GROUP_ID` | No | Group id for the manual `groupUser/synchronization` wake call; defaults to `15997` |
 
 The function uses `SUPABASE_SECRET_KEYS` (default key) or falls back to `SUPABASE_SERVICE_ROLE_KEY` for the server-side upsert and RPC call. Never expose either key in `dashboard/`.
 
@@ -502,13 +514,14 @@ Dashboard behavior:
 - Five KPI cards: PV Solar (power, yield, array voltage, sparkline), Battery (SOC ring, voltage/current, charging state, estimated remaining), Home Load (power, ratio, today's energy, peak, mini-bars), Grid Input (power, supply voltage, frequency, PV share, sparkline), and Inverter (temperature, efficiency, fan, thermal state). Units adapt in the UI.
 - One combined **Power Flow & Battery Trends** chart with PV, Load, Grid (W, left axis), and Battery SOC (%, right axis) datasets, gradient fills, smooth lines, and responsive tick density. Timeframe buttons `Live`, `24h`, `7d`, and `30d` update the heading, range, points, and table window timezone-aware.
 - Realtime subscription on `public.inverter_telemetry` `INSERT` events, plus the 45-second polling fallback, refresh on tab focus/network reconnect, and Realtime/polling status handling. Without a running `force-sync` schedule or manual collection, data ages from `LIVE · Active` to `DELAYED` to `OFFLINE`.
-- **Sync Now** calls `force-sync`: while in flight it shows `Syncing…`, then shows a result toast (`new snapshot`, `duplicate`, cooldown, missing secrets, or network error) and refreshes live data; the server request is subject to the configured cooldown and rate limit.
+- **Sync Now** calls `force-sync` with `{"wait_for_fresh": true}`: while in flight it shows `Syncing…`, then shows a result toast (`new snapshot`, `duplicate`, cooldown, missing secrets, or network error) and refreshes live data. The server claims a slot, runs the best-effort `FORCE_TRAN` + group synchronization wake handshake, waits 2.5 seconds, and retries `getRealByDeviceSn` when no newer snapshot arrived; scheduled 5-minute calls stay read-only.
+- **Telemetry History** paginates 20 rows at a time, resets to page 1 on every filter change or **View All History**, clamps out-of-range pages and falls back to page 1 on PostgREST `416`/`PGRST103`, and updates Previous/Next states. **Export CSV** fetches all matching rows for the active filters in 1,000-row batches (not just the visible page), escapes CSV fields, and names the file with the active range and PKT date (for example `inverex-telemetry-24h-2026-12-18.csv`).
 - Mobile/tablet/desktop responsive layout with a dedicated compact mobile flow diagram (`<= 1024px`), stacked KPI cards, scrollable readings table, and accessible labels/roles. Theme preference is stored in `localStorage["inverter.theme"]`.
 
 ### PWA and offline behavior
 
 - `dashboard/manifest.webmanifest` defines the installable app (standalone display, `Veyron Solar Monitor`, icons in `dashboard/icons/`); `index.html` links it and sets the theme color.
-- `dashboard/sw.js` registers on load and uses a network-first strategy for same-origin GET requests, caching the app shell in `veyron-monitor-v3`. Navigations fall back to the cached `index.html` when offline, and older caches are deleted on activation.
+- `dashboard/sw.js` registers on load and uses a network-first strategy for same-origin GET requests, caching the app shell in `veyron-monitor-v8`. Navigations fall back to the cached `index.html` when offline, and older caches are deleted on activation.
 - The service worker caches the shell only, not Supabase data; live readings, Realtime, and **Sync Now** still require network connectivity. Increment `CACHE_NAME` when shipping shell changes so installed clients refresh.
 - Service workers require HTTPS (or localhost for testing). Relative `./` URLs keep the PWA working under a subpath; after deployment, hard-reload or clear site data if an older worker remains active.
 
@@ -522,7 +535,7 @@ Create a free job at <https://cron-job.org>:
 2. Schedule: every 5 minutes (`*/5 * * * *`).
 3. Request method: `POST`.
 4. Headers: `Content-Type: application/json` and `apikey: <publishable key from dashboard/config.js>`.
-5. Request body: `{}`.
+5. Request body: `{}` (read-only; no wake calls are sent). Manual **Sync Now** requests from the dashboard send `{"wait_for_fresh": true}` instead.
 6. Save the job and run **Test run**. Before the Tumcapp secrets are configured, `503 server_not_configured` is expected; after they are set, expect `200` with `ok: true` or `duplicate: true`, or `429 rate_limited` when called within 30 seconds of another call.
 
 The 5-minute schedule consumes 288 of the 350 allowed `force-sync` requests per 24-hour window, leaving about 62 manual **Sync Now** calls. The scheduler's requests and the dashboard share the same global limiter.
@@ -574,13 +587,14 @@ Also run a quick manual check at desktop (~1440px), tablet (~768px), and mobile 
 | Edge returns `400 validation_error` | Timestamp lacks timezone or a metric is out of range/non-numeric. Check `details` in the response. |
 | `Tumcapp login failed (code=...)` | Check `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (must be lowercase MD5 hex, not plaintext), and `TUMCAPP_LOGIN_VRT`. |
 | Tumcapp `getOneHourList error (code=45099)` / `非法请求` | Dynamic VRT mismatch. Ensure the exact form fields are signed in insertion order with the login `vrtKey`; do not substitute static VRT values. The collector already computes this per request. |
-| Tumcapp `setParam FORCE_TRAN error (code=...)` | The force-sync command was rejected. Check the per-request VRT for the `deviceSn` + `commands` form fields and that the device is online. |
+| Tumcapp `setParam FORCE_TRAN error (code=...)` or `force-sync wake setParam FORCE_TRAN rejected` | The manual wake command was rejected. Check the per-request VRT for the `deviceSn` + `commands` form fields (`{"FORCE_TRAN":"0"}` for `force-sync`) and that the device is online. A rejected wake call is logged and the sync still fetches `getRealByDeviceSn`. |
+| `force-sync wake groupUser synchronization rejected` / failed | The manual group wake call was rejected. Check `TUMCAPP_GROUP_ID` (default `15997`) and the VRT for `id=<group id>`. The sync continues to fetch the latest snapshot. |
 | `getOneHourList returned no telemetry snapshots` | Inverter/cloud has no data in the current window. Verify the inverter is online, retry later, or test with `COLLECTOR_MODE=demo`. |
 | Collector logs `ReadTimeout` from Tumcapp | Transient cloud latency. Re-run the collector/workflow. |
 | Dashboard shows configuration error | Check `supabaseUrl`, `supabaseKey`, and numeric settings in `dashboard/config.js`; serve the folder over HTTP so scripts load correctly. |
 | Dashboard has no data but DB has rows | Confirm the selected Supabase project is `hassam-pos`, the publishable key matches it, and the viewer is online for CDN scripts and Realtime. |
 | Realtime pill stays on polling | WebSocket may be blocked by the network; fallback polling still refreshes data every 45 seconds. |
-| **Sync Now** shows `Force sync is not configured on the server yet.` / HTTP `503` | Set `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (32-char lowercase MD5 hex), and `TUMCAPP_LOGIN_VRT` as Supabase secrets (optionally `DEVICE_SN`); no redeploy is needed. |
+| **Sync Now** shows `Force sync is not configured on the server yet.` / HTTP `503` | Set `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (32-char lowercase MD5 hex), and `TUMCAPP_LOGIN_VRT` as Supabase secrets (optionally `DEVICE_SN` and `TUMCAPP_GROUP_ID`); no redeploy is needed. |
 | **Sync Now** shows `A sync was requested recently. Try again in …s.` / HTTP `429 rate_limited` | The global 30-second server cooldown is active. Wait for the button countdown or `Retry-After`; repeated clicks from any browser share the same cooldown. |
 | **Sync Now** shows `Sync limit reached for this 24-hour window.` / HTTP `429 daily_limit` | The global limit of 350 allowed force-sync requests per rolling 24 hours was reached. Wait for `Retry-After` or check the external scheduler for duplicate/overlapping jobs. |
 | **Sync Now** shows `Tumcapp login was rejected` or `tumcapp_login_failed` | Check the Supabase `TUMCAPP_*` secrets; `TUMCAPP_PASSWORD_MD5` must be the 32-character lowercase MD5 hash, not plaintext. |
