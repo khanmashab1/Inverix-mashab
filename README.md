@@ -369,7 +369,8 @@ Behavior:
 4. Fetches `getRealByDeviceSn`, selects the newest valid `createTime` (PKT when no offset is present), maps the snapshot to the telemetry columns (`pv_today_kwh` and `battery_temp` stay `null`, while `charging_current` and `battery_charging_power` come from `chargingCurrent` and `batteryChargingPower`), and upserts it into `inverter_telemetry`. For manual `wait_for_fresh` calls, if `createTime` is not newer than the previous `recorded_at` in the database, it retries `getRealByDeviceSn` up to 2 more times, 3.5 seconds apart.
 5. Best-effort refresh of the `charger_priority_state` cache after the telemetry write: calls `getParam` with `deviceSn=<serial>` when `wait_for_fresh === true`, no cache row exists, or the last attempt is at least 60 minutes old. A successful read parses the first token of `data.PC` and upserts the row; a failed read records `last_attempt_at` without clearing the cached code or failing the sync. Duplicate telemetry writes still refresh the cache.
 6. Scheduled calls (`wait_for_fresh` false or omitted) never send `FORCE_TRAN` or `synchronization`; the 5-minute cron-job.org poll stays read-only apart from the hourly charger-priority read.
-7. Non-duplicate rows run Resend alert evaluation with the 45-minute per-alert cooldown stored in `public.alert_state`; the 9:00 PM PKT daily summary remains unchanged.
+7. Non-duplicate rows run Resend alert evaluation. A non-zero `fault1` sends a red critical fault email (`CRITICAL: Inverex Veyron Fault F<code>`) on the 45-minute cooldown; a non-empty `warning` array with `fault1=0` sends an amber warning email (`WARNING: Inverex Veyron Warning <code>`) on a 6-hour per-code cooldown and is never labeled as an active fault. Optional `IGNORE_WARNING_CODES` suppresses listed warning codes (for example `5` or `5,7`). Per-alert cooldown state is stored in `public.alert_state`; other alerts retain the 45-minute cooldown, and the 9:00 PM PKT daily summary remains unchanged.
+   - Alert code meanings: `01` fan locked / fan fault; `02` over-temperature or NTC sensor issue; `03` battery voltage too high; `04` battery voltage too low; `05` output short-circuit / internal converter over-temp warning (with `Load = 0 W` and `Temp < 60 °C`, likely a transient/cloud flag — verify LCD / i.Solar Log); `06` output voltage too high; `07` overload time out. Unknown codes are described as `Unknown code <code> — check i.Solar Log / LCD.`
 8. Returns:
 
 ```json
@@ -402,6 +403,7 @@ Required Supabase secrets (project-wide, shared with all functions):
 | `TUMCAPP_LOGIN_VRT` | Yes | Static `vrt` header used for login |
 | `DEVICE_SN` | No | Inverter serial; when omitted the first device from `getMyDevice` is used |
 | `TUMCAPP_GROUP_ID` | No | Group id for the manual `groupUser/synchronization` wake call; defaults to `15997` |
+| `IGNORE_WARNING_CODES` | No | Comma-separated inverter warning codes (for example `5` or `5,7`) suppressed from warning emails; critical faults are still sent |
 
 The function uses `SUPABASE_SECRET_KEYS` (default key) or falls back to `SUPABASE_SERVICE_ROLE_KEY` for the server-side upsert and RPC call. Never expose either key in `dashboard/`.
 

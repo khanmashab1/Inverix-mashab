@@ -887,8 +887,37 @@ async function parseRequestFlags(request: Request): Promise<RequestFlags> {
 }
 
 const ALERT_COOLDOWN_MS = 45 * 60 * 1000;
+const CRITICAL_FAULT_COOLDOWN_MS = ALERT_COOLDOWN_MS;
+const WARNING_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const INVERTER_ALERT_URL = "https://mashab-inverix.vercel.app";
 const DEFAULT_ALERT_TO = "khanmashab1@gmail.com,mfarooq.jadoon@gmail.com";
 const DEFAULT_ALERT_FROM = "Solar Alerts <onboarding@resend.dev>";
+const INVERTER_CODE_MEANINGS: Record<string, string> = {
+  "01": "Fan locked / fan fault",
+  "02": "Over-temperature or NTC sensor issue",
+  "03": "Battery voltage too high",
+  "04": "Battery voltage too low",
+  "05":
+    "Output short-circuit / internal converter over-temp warning. If Load = 0 W and Temp < 60 °C, this is likely a transient/cloud warning flag.",
+  "06": "Output voltage too high",
+  "07": "Overload time out",
+};
+const INVERTER_CODE_CHECKS: Record<string, string> = {
+  "01": "Inspect the cooling fan and airflow; service the fan if it is locked.",
+  "02": "Check ventilation and the NTC sensor; let the inverter cool before restarting.",
+  "03": "Stop charging and confirm battery voltage and charge settings.",
+  "04": "Reduce load and recharge the battery; check battery and BMS settings.",
+  "05": "Verify the inverter LCD and i.Solar Log before restarting.",
+  "06": "Disconnect sensitive loads and have the output stage inspected.",
+  "07": "Reduce load, let the inverter cool, and investigate recurring overloads.",
+};
+const HTML_ENTITIES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
 
 function getAlertRecipients(): string[] {
   const raw = (Deno.env.get("ALERT_EMAIL_TO") ?? DEFAULT_ALERT_TO).trim();
@@ -966,6 +995,232 @@ async function markAlertSent(
   }
 }
 
+function escapeHtml(value: unknown): string {
+  return String(value).replace(
+    /[&<>"']/g,
+    (character) => HTML_ENTITIES[character] ?? character,
+  );
+}
+
+function normalizeInverterCode(value: unknown): string {
+  const text = optionalText(value);
+  if (!text) return "";
+  if (/^\d+$/.test(text)) {
+    return text.replace(/^0+(?=\d)/, "").padStart(2, "0");
+  }
+  return text.toUpperCase();
+}
+
+function isZeroInverterCode(code: string): boolean {
+  return /^0+$/.test(code);
+}
+
+function getInverterFaultCode(raw: JsonRecord): string | null {
+  const text = optionalText(raw.fault1);
+  if (!text) return null;
+  const code = normalizeInverterCode(text);
+  if (!code || isZeroInverterCode(code)) return null;
+  return code;
+}
+
+function getInverterWarningCodes(raw: JsonRecord): string[] {
+  if (!Array.isArray(raw.warning)) return [];
+  const codes = new Set<string>();
+  for (const item of raw.warning) {
+    const value = isRecord(item)
+      ? item.code ?? item.value ?? item.warningCode ?? item.name
+      : item;
+    const code = normalizeInverterCode(value);
+    if (!code || isZeroInverterCode(code)) continue;
+    codes.add(code);
+  }
+  return [...codes];
+}
+
+function getIgnoredWarningCodes(): Set<string> {
+  const raw = (Deno.env.get("IGNORE_WARNING_CODES") ?? "").trim();
+  if (!raw) return new Set<string>();
+  return new Set(
+    raw
+      .split(",")
+      .map((code) => normalizeInverterCode(code))
+      .filter((code) => code && !isZeroInverterCode(code)),
+  );
+}
+
+function getInverterCodeMeaning(code: string): string {
+  return (
+    INVERTER_CODE_MEANINGS[code] ??
+    `Unknown code ${code} — check i.Solar Log / LCD.`
+  );
+}
+
+function getInverterRecommendation(code: string, row: TelemetryRow): string {
+  if (
+    code === "05" &&
+    row.load_w === 0 &&
+    row.inverter_temp !== null &&
+    row.inverter_temp < 60
+  ) {
+    return "Verify the inverter LCD and i.Solar Log; at 0 W load and below 60 °C this may be a transient cloud warning flag.";
+  }
+  return (
+    INVERTER_CODE_CHECKS[code] ??
+    "Check the inverter LCD and i.Solar Log for details."
+  );
+}
+
+function formatAlertTime(recordedAt: string): string {
+  const parsed = new Date(recordedAt);
+  const date = Number.isFinite(parsed.getTime()) ? parsed : new Date();
+  const formatted = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Karachi",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  }).format(date);
+  return `${formatted} PKT`;
+}
+
+function buildMetricCell(
+  label: string,
+  value: string,
+  color: string,
+  fontSize = "15px",
+): string {
+  return `<td width="50%" style="width:50%;vertical-align:top;background:#0f2035;border:1px solid #1e3a5f;border-radius:10px;padding:10px 12px;">
+    <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#8da4c0;">${escapeHtml(label)}</div>
+    <div style="margin-top:3px;font-size:${fontSize};font-weight:700;color:${color};">${value}</div>
+  </td>`;
+}
+
+function buildInverterIssueEmail(
+  kind: "fault" | "warning",
+  code: string,
+  raw: JsonRecord,
+  row: TelemetryRow,
+): string {
+  const isFault = kind === "fault";
+  const badge = isFault ? "CRITICAL FAULT" : "WARNING";
+  const accent = isFault ? "#f87171" : "#fbbf24";
+  const accentRgb = isFault ? "248, 113, 113" : "251, 191, 36";
+  const meaning = getInverterCodeMeaning(code);
+  const recommendation = getInverterRecommendation(code, row);
+  const faultRaw = optionalText(raw.fault1) ?? "0";
+  const warningRaw = Array.isArray(raw.warning)
+    ? JSON.stringify(raw.warning)
+    : "[]";
+  const rawLine = isFault
+    ? warningRaw === "[]"
+      ? `fault1=${faultRaw}`
+      : `fault1=${faultRaw} | warning=${warningRaw}`
+    : `warning=${warningRaw} | fault1=${faultRaw}`;
+  const tempText =
+    row.inverter_temp === null ? "&mdash;" : `${row.inverter_temp} &deg;C`;
+  const metricRows = [
+    [
+      buildMetricCell("PV", `${row.pv_w} W`, "#fbbf24"),
+      buildMetricCell("Grid", `${row.grid_w} W`, "#60a5fa"),
+    ],
+    [
+      buildMetricCell("Load", `${row.load_w} W`, "#c084fc"),
+      buildMetricCell(
+        "Battery",
+        `${row.battery_v} V &middot; ${row.battery_soc}%`,
+        "#2dd4bf",
+      ),
+    ],
+    [
+      buildMetricCell("Temp", tempText, "#fb7185"),
+      buildMetricCell(
+        "Time (PKT)",
+        formatAlertTime(row.recorded_at),
+        "#e2e8f0",
+        "12px",
+      ),
+    ],
+  ]
+    .map((cells) => `<tr>${cells[0]}${cells[1]}</tr>`)
+    .join("");
+
+  return `<div style="margin:0;padding:24px 12px;background:#050b15;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#e5edf8;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:0 auto;border-collapse:collapse;">
+    <tr>
+      <td style="background:#0a1424;border:1px solid #1e3a5f;border-radius:16px;padding:24px;">
+        <div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#8da4c0;">Veyron Solar Monitor</div>
+        <div style="margin-top:12px;">
+          <span style="display:inline-block;padding:5px 10px;border-radius:999px;background:rgba(${accentRgb},0.14);border:1px solid rgba(${accentRgb},0.55);color:${accent};font-size:11px;font-weight:700;letter-spacing:0.08em;">${badge}</span>
+          <span style="display:inline-block;margin-left:6px;font-size:16px;font-weight:700;color:#f2f7ff;">Inverex Veyron 4kW</span>
+        </div>
+        <div style="margin-top:20px;font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#8da4c0;">Meaning</div>
+        <div style="margin-top:5px;font-size:16px;font-weight:700;line-height:1.45;color:#f2f7ff;">${escapeHtml(meaning)}</div>
+        <div style="margin-top:8px;font-size:12px;line-height:1.5;color:#8da4c0;">Raw code: <code style="font-family:Consolas,Monaco,monospace;color:#cbd5e1;">${escapeHtml(rawLine)}</code></div>
+        <div style="margin-top:18px;font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#8da4c0;">Current Snapshot</div>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;margin-top:8px;border-collapse:separate;border-spacing:6px;">
+          ${metricRows}
+        </table>
+        <div style="margin-top:18px;padding:12px 14px;background:#0f2035;border-left:3px solid ${accent};border-radius:8px;">
+          <div style="font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:${accent};">Recommended check</div>
+          <div style="margin-top:5px;font-size:13px;line-height:1.55;color:#cbd5e1;">${escapeHtml(recommendation)}</div>
+        </div>
+        <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:20px;border-collapse:collapse;">
+          <tr>
+            <td style="border-radius:8px;background:${accent};">
+              <a href="${INVERTER_ALERT_URL}" style="display:inline-block;padding:11px 18px;border-radius:8px;color:#07101f;font-size:13px;font-weight:700;text-decoration:none;">Open Live Dashboard &rarr;</a>
+            </td>
+          </tr>
+        </table>
+        <div style="margin-top:20px;padding-top:14px;border-top:1px solid #1e3a5f;font-size:11px;line-height:1.55;color:#64748b;">Automated alert from Veyron Solar Monitor. Alerts are rate-limited; open the dashboard for live status.</div>
+      </td>
+    </tr>
+  </table>
+</div>`;
+}
+
+async function sendInverterIssueAlerts(
+  supabase: ReturnType<typeof createClient>,
+  raw: JsonRecord,
+  row: TelemetryRow,
+): Promise<void> {
+  const faultCode = getInverterFaultCode(raw);
+  if (faultCode) {
+    const alertKey = `inverter_fault_${faultCode}`;
+    if (!(await canSendAlert(supabase, alertKey, CRITICAL_FAULT_COOLDOWN_MS))) {
+      return;
+    }
+    const sent = await sendResendEmail(
+      `CRITICAL: Inverex Veyron Fault F${faultCode}`,
+      buildInverterIssueEmail("fault", faultCode, raw, row),
+    );
+    if (sent) {
+      await markAlertSent(supabase, alertKey, faultCode);
+    }
+    return;
+  }
+
+  const ignored = getIgnoredWarningCodes();
+  const warningCodes = getInverterWarningCodes(raw).filter(
+    (code) => !ignored.has(code),
+  );
+  for (const code of warningCodes) {
+    const alertKey = `inverter_warning_${code}`;
+    if (!(await canSendAlert(supabase, alertKey, WARNING_ALERT_COOLDOWN_MS))) {
+      continue;
+    }
+    const sent = await sendResendEmail(
+      `WARNING: Inverex Veyron Warning ${code}`,
+      buildInverterIssueEmail("warning", code, raw, row),
+    );
+    if (sent) {
+      await markAlertSent(supabase, alertKey, code);
+    }
+  }
+}
+
 async function evaluateAndSendAlerts(
   supabase: ReturnType<typeof createClient>,
   raw: JsonRecord,
@@ -974,9 +1229,6 @@ async function evaluateAndSendAlerts(
   const batteryV = toOptionalNumber(raw.batteryVoltage) ?? row.battery_v;
   const tempC = toOptionalNumber(raw.innerTemperature) ?? row.inverter_temp;
   const loadW = toOptionalNumber(raw.acOutputActivePowerTotal) ?? row.load_w;
-  const faultText = optionalText(raw.fault1);
-  const hasFault = faultText !== null && faultText !== "0";
-  const hasWarning = Array.isArray(raw.warning) && raw.warning.length > 0;
 
   const triggered: Array<{ key: string; subject: string; value: string; detail: string }> = [];
 
@@ -1005,16 +1257,6 @@ async function evaluateAndSendAlerts(
     });
   }
 
-  if (hasFault || hasWarning) {
-    const reason = hasFault ? `fault1=${faultText}` : `warning=${JSON.stringify(raw.warning)}`;
-    triggered.push({
-      key: "inverter_fault_warning",
-      subject: "ALERT: Inverter Fault / Warning Reported",
-      value: reason.slice(0, 120),
-      detail: `Inverter reported an active fault or warning: <code>${reason}</code>.`,
-    });
-  }
-
   if (loadW >= 3200) {
     triggered.push({
       key: "high_home_load",
@@ -1023,6 +1265,8 @@ async function evaluateAndSendAlerts(
       detail: `Home load is <b>${Math.round(loadW)} W</b> (&ge; 3200 W).`,
     });
   }
+
+  await sendInverterIssueAlerts(supabase, raw, row);
 
   for (const alert of triggered) {
     if (!(await canSendAlert(supabase, alert.key, ALERT_COOLDOWN_MS))) continue;
