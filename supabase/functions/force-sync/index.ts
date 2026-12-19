@@ -14,6 +14,7 @@ const TUMCAPP_BASE_URL = "https://www.tumcapp.com";
 const LOGIN_PATH = "/app/api/mobile/user/login";
 const DEVICE_LIST_PATH = "/app/api/mobile/deviceUser/getMyDevice";
 const PARAM_SET_PATH = "/app/api/mobile/paramSet/setParam";
+const GET_PARAM_PATH = "/app/api/mobile/paramSet/getParam";
 const GROUP_SYNC_PATH = "/app/api/mobile/groupUser/synchronization";
 const TELEMETRY_PATH = "/app/api/mobile/realData/getRealByDeviceSn";
 const TUMCAPP_USER_AGENT =
@@ -26,6 +27,7 @@ const WINDOW_LIMIT = 350;
 const HANDSHAKE_SETTLE_MS = 2500;
 const FRESH_RETRY_DELAY_MS = 3500;
 const CLOUD_TIMEOUT_MS = 20000;
+const CHARGER_PRIORITY_REFRESH_MS = 60 * 60 * 1000;
 
 type JsonRecord = Record<string, unknown>;
 type FormEntries = Array<[string, string]>;
@@ -45,6 +47,8 @@ type TelemetryRow = {
   battery_soc: number;
   battery_v: number;
   battery_a: number;
+  charging_current: number;
+  battery_charging_power: number;
   battery_temp: number | null;
   inverter_temp: number | null;
   work_mode: string | null;
@@ -320,6 +324,25 @@ function optionalText(value: unknown): string | null {
   return text === "" ? null : text;
 }
 
+function parseChargerPriorityValue(value: unknown): string {
+  const text =
+    typeof value === "string"
+      ? value.trim()
+      : typeof value === "number" && Number.isFinite(value)
+        ? String(value)
+        : "";
+  const active = text.split(/\s+/)[0] ?? "";
+  if (!/^[0-9]{1,4}$/.test(active)) {
+    throw new SyncError(
+      "tumcapp_bad_param_response",
+      "Tumcapp getParam returned an invalid charger priority.",
+      502,
+      `field=PC length=${text.length}`,
+    );
+  }
+  return active;
+}
+
 function mapSnapshot(
   raw: JsonRecord,
   recordedAt: Date,
@@ -328,6 +351,7 @@ function mapSnapshot(
   const charging = toFiniteNumber(raw.chargingCurrent);
   const discharging = toFiniteNumber(raw.dischargingCurrent);
   const batteryCurrent = charging - discharging;
+  const chargingPower = toFiniteNumber(raw.batteryChargingPower);
   const temperature = toOptionalNumber(raw.innerTemperature);
   const rawDeviceSn = optionalText(raw.deviceSn);
 
@@ -346,6 +370,8 @@ function mapSnapshot(
     battery_soc: round(toFiniteNumber(raw.batteryCapacity), 2),
     battery_v: round(toFiniteNumber(raw.batteryVoltage), 2),
     battery_a: round(batteryCurrent, 2),
+    charging_current: round(Math.max(0, charging), 2),
+    battery_charging_power: round(Math.max(0, chargingPower), 2),
     battery_temp: null,
     inverter_temp: temperature === null ? null : round(temperature, 2),
     work_mode: optionalText(raw.workMode),
@@ -653,6 +679,24 @@ class TumcappClient {
     }
     return best;
   }
+
+  async fetchChargerPriority(deviceSn: string): Promise<string> {
+    const payload = await this.authedPost(
+      GET_PARAM_PATH,
+      [["deviceSn", deviceSn]],
+      "getParam",
+    );
+    const data = payload.data;
+    if (!isRecord(data)) {
+      throw new SyncError(
+        "tumcapp_bad_param_response",
+        "Tumcapp getParam returned no settings.",
+        502,
+        "field=data",
+      );
+    }
+    return parseChargerPriorityValue(data.PC);
+  }
 }
 
 async function claimForceSync(
@@ -701,6 +745,119 @@ async function getLatestRecordedAtMs(
   }
   const time = new Date(String(data[0].recorded_at)).getTime();
   return Number.isFinite(time) ? time : null;
+}
+
+type ChargerPriorityState = {
+  charger_priority_code: string | null;
+  fetched_at: string | null;
+  last_attempt_at: string | null;
+};
+
+function stateTimestampMs(value: string | null): number | null {
+  if (!value) return null;
+  const parsed = new Date(value).getTime();
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+async function getChargerPriorityState(
+  supabase: ReturnType<typeof createClient>,
+): Promise<ChargerPriorityState | null> {
+  const { data, error } = await supabase
+    .from("charger_priority_state")
+    .select("charger_priority_code, fetched_at, last_attempt_at")
+    .eq("id", 1)
+    .limit(1);
+  if (error) {
+    console.warn(
+      `force-sync charger priority state lookup failed: db code=${error.code ?? "unknown"} message=${error.message}`,
+    );
+    return null;
+  }
+  const row = Array.isArray(data) ? data[0] : null;
+  if (!row) return null;
+  return {
+    charger_priority_code:
+      typeof row.charger_priority_code === "string"
+        ? row.charger_priority_code
+        : null,
+    fetched_at: typeof row.fetched_at === "string" ? row.fetched_at : null,
+    last_attempt_at:
+      typeof row.last_attempt_at === "string" ? row.last_attempt_at : null,
+  };
+}
+
+function shouldRefreshChargerPriority(
+  state: ChargerPriorityState | null,
+  waitForFresh: boolean,
+): boolean {
+  if (waitForFresh || !state) return true;
+  const lastAttemptMs =
+    stateTimestampMs(state.last_attempt_at) ??
+    stateTimestampMs(state.fetched_at);
+  if (lastAttemptMs === null) return true;
+  return Date.now() - lastAttemptMs >= CHARGER_PRIORITY_REFRESH_MS;
+}
+
+async function refreshChargerPriority(
+  client: TumcappClient,
+  supabase: ReturnType<typeof createClient>,
+  deviceSn: string,
+  waitForFresh: boolean,
+): Promise<void> {
+  const state = await getChargerPriorityState(supabase);
+  if (!shouldRefreshChargerPriority(state, waitForFresh)) return;
+
+  const attemptedAt = new Date().toISOString();
+  try {
+    const code = await client.fetchChargerPriority(deviceSn);
+    const fetchedAt = new Date().toISOString();
+    const { error } = await supabase.from("charger_priority_state").upsert(
+      {
+        id: 1,
+        charger_priority_code: code,
+        fetched_at: fetchedAt,
+        last_attempt_at: attemptedAt,
+        updated_at: fetchedAt,
+      },
+      { onConflict: "id" },
+    );
+    if (error) {
+      console.warn(
+        `force-sync charger priority cache write failed: db code=${error.code ?? "unknown"} message=${error.message}`,
+      );
+      return;
+    }
+    console.log(
+      `force-sync charger priority updated: code=${code} manual=${waitForFresh}`,
+    );
+  } catch (error) {
+    const code = error instanceof SyncError ? error.code : "charger_priority_failed";
+    const message = error instanceof Error ? error.message : "unknown error";
+    console.warn(
+      `force-sync charger priority refresh failed: code=${code} manual=${waitForFresh} message=${message}`,
+    );
+    try {
+      const { error: attemptError } = await supabase
+        .from("charger_priority_state")
+        .upsert(
+          {
+            id: 1,
+            last_attempt_at: attemptedAt,
+            updated_at: attemptedAt,
+          },
+          { onConflict: "id" },
+        );
+      if (attemptError) {
+        console.warn(
+          `force-sync charger priority attempt state update failed: db code=${attemptError.code ?? "unknown"} message=${attemptError.message}`,
+        );
+      }
+    } catch (stateError) {
+      console.warn(
+        `force-sync charger priority attempt state update failed: ${describeError(stateError)}`,
+      );
+    }
+  }
 }
 
 type RequestFlags = {
@@ -1164,6 +1321,18 @@ Deno.serve(async (request: Request): Promise<Response> => {
 
     const row = mapSnapshot(snapshot.raw, snapshot.recordedAt, deviceSn);
     const stored = await storeTelemetry(supabase, row);
+
+    await refreshChargerPriority(
+      client,
+      supabase,
+      deviceSn,
+      waitForFresh,
+    ).catch((err) =>
+      console.warn(
+        "force-sync charger priority refresh unexpected failure:",
+        describeError(err),
+      ),
+    );
 
     if (!stored.duplicate) {
       await evaluateAndSendAlerts(supabase, snapshot.raw, row).catch((err) =>

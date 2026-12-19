@@ -3199,6 +3199,60 @@ main {
   font-weight: 600;
 }
 
+.charging-source {
+  --source-color: var(--battery);
+  --source-rgb: var(--battery-rgb);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 8px;
+  padding: 5px 8px;
+  border: 1px solid rgba(var(--source-rgb), 0.3);
+  border-radius: 999px;
+  background: rgba(var(--source-rgb), 0.09);
+  color: var(--text);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.charging-source[hidden] {
+  display: none;
+}
+
+.charging-source[data-source="solar"] {
+  --source-color: var(--pv);
+  --source-rgb: var(--pv-rgb);
+}
+
+.charging-source[data-source="grid"] {
+  --source-color: var(--grid);
+  --source-rgb: var(--grid-rgb);
+}
+
+.charging-source[data-source="hybrid"] {
+  --source-color: var(--live);
+  --source-rgb: var(--live-rgb);
+}
+
+.charging-source-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--source-color);
+  box-shadow: 0 0 8px rgba(var(--source-rgb), 0.65);
+}
+
+.charging-source span:last-child {
+  min-width: 0;
+}
+
 .history-panel,
 .readings-panel {
   border: 1px solid var(--panel-border);
@@ -3605,6 +3659,13 @@ th {
   }
 
   .kpi-detail b {
+    font-size: 9px;
+  }
+
+  .charging-source {
+    gap: 5px;
+    margin-top: 6px;
+    padding: 4px 7px;
     font-size: 9px;
   }
 

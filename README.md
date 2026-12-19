@@ -13,19 +13,21 @@ Tumcapp / i.Solar cloud API
   POST /app/api/mobile/user/login
   POST /app/api/mobile/deviceUser/getMyDevice         (optional discovery)
   POST /app/api/mobile/realData/getRealByDeviceSn     (latest snapshot)
+  POST /app/api/mobile/paramSet/getParam              (charger priority PC, cached hourly)
   POST /app/api/mobile/paramSet/setParam              (Sync Now only: FORCE_TRAN "0")
   POST /app/api/mobile/groupUser/synchronization      (Sync Now only: group wake)
   POST /app/api/mobile/workInfo/getOneHourList        (manual backup collector)
         |
         v
 Supabase Edge Functions
-  force-sync: claim_force_sync RPC -> Tumcapp -> upsert (server credentials)
+  force-sync: claim_force_sync RPC -> Tumcapp -> upsert + charger priority cache
   ingest-telemetry: x-api-key = INGEST_API_KEY (manual backup path)
         |
         v
 Supabase Postgres
   public.inverter_telemetry (upsert, unique on recorded_at)
-  public.latest_inverter_status (latest row + age/status in minutes)
+  public.charger_priority_state (singleton charger PC cache)
+  public.latest_inverter_status (latest row + charging fields + priority + age/status)
   public.force_sync_state + claim_force_sync RPC (global 30 s / 350 per 24 h limit)
   supabase_realtime publication
         |
@@ -101,6 +103,8 @@ inverter/
 | `battery_soc` | `batteryCapacity` | % |
 | `battery_v` | `batteryVoltage` | V |
 | `battery_a` | `chargingCurrent - dischargingCurrent` | Positive = charging |
+| `charging_current` | `chargingCurrent` | A, clamped to `>= 0`; nullable for rows written by the collector |
+| `battery_charging_power` | `batteryChargingPower` | W, clamped to `>= 0`; nullable for rows written by the collector |
 | `battery_temp` | Not in Tumcapp `getOneHourList` | Nullable; left `null` |
 | `inverter_temp` | `innerTemperature` | Nullable |
 | `work_mode` | `workMode` | Stored as returned by the cloud; `F` is fault mode |
@@ -108,6 +112,8 @@ inverter/
 | `created_at` | Database default | `now()` |
 
 The collector selects the snapshot with the newest valid `currentTime` from `getOneHourList` (36 snapshots were returned in the live validation). `ingest-telemetry` accepts both the new column names and the collector's legacy names (`pv_power_w`, `inverter_mode`, etc.), so the unchanged collector remains a working manual backup. Legacy `fault_code` and `raw_payload` inputs are ignored.
+
+`public.charger_priority_state` is a single-row cache (`id = 1`) containing `charger_priority_code`, `fetched_at`, `last_attempt_at`, and `updated_at`. The active code is parsed from the first token of Tumcapp `getParam` `data.PC` (for example `"3 1,2,3"` stores `"3"`). `force-sync` refreshes the cache hourly, on manual `wait_for_fresh` calls, and when no cache row exists; a failed fetch updates only `last_attempt_at` and keeps the previous code. `latest_inverter_status` left-joins this singleton and exposes `charger_priority_code` and `charger_priority_fetched_at`.
 
 ## Prerequisites
 
@@ -130,7 +136,7 @@ Official CLI guide: <https://supabase.com/docs/guides/local-development/cli/gett
 
 ## One-time Supabase setup
 
-The one-time Supabase setup is complete for this project (`hassam-pos`): all three migrations are applied, both functions are deployed, and `INGEST_API_KEY` is set. Use the commands below for a fresh project or when rotating keys or updating functions.
+The one-time Supabase setup is complete for this project (`hassam-pos`): all deployment migrations are applied, both functions are deployed, and `INGEST_API_KEY` is set. Use the commands below for a fresh project or when rotating keys or updating functions.
 
 ```powershell
 supabase login
@@ -154,7 +160,7 @@ Notes:
 - `supabase/functions/.env` is gitignored and contains the project-wide Edge secrets: `INGEST_API_KEY` plus the Tumcapp credentials used by `force-sync`.
 - `force-sync` secrets: `TUMCAPP_USERNAME`, `TUMCAPP_PASSWORD_MD5` (32-character lowercase MD5 hex), `TUMCAPP_LOGIN_VRT`, and optionally `DEVICE_SN` and `TUMCAPP_GROUP_ID` (defaults to `15997`). If `DEVICE_SN` is blank, the function discovers the first device returned by `getMyDevice`. Both functions can read project-wide secrets, so keep the file private.
 - If `supabase link` or `db push` asks for a database password, get it from **Supabase Dashboard → Project Settings → Database**.
-- Do not run `supabase db push` unless the local migration history matches the remote project; the local migration filenames (`20261217164445`, `20261218040630`, `20261218061133`) match the applied history on `hassam-pos`. For a fresh project, copy `.env.example` to `.env`, copy `supabase/functions/.env.example` to `supabase/functions/.env`, and replace all placeholders first.
+- Do not run `supabase db push` unless the local migration history matches the remote project; the local deployment migrations (`20261217164445`, `20261218040630`, `20261218061133`, `20261219111847`) match their versions in the applied history on `hassam-pos`. For a fresh project, copy `.env.example` to `.env`, copy `supabase/functions/.env.example` to `supabase/functions/.env`, and replace all placeholders first.
 - Setting or changing a function secret takes effect immediately; no redeploy is required.
 - `--no-verify-jwt` is required for `ingest-telemetry` because the collector authenticates with `x-api-key`, not a Supabase user JWT. `force-sync` is called from the browser with the publishable `apikey` header and protects itself with the database rate limiter, not user auth.
 
@@ -259,6 +265,7 @@ This protocol was verified against the i.Solar Android app (`uni.UNI199C480`, ve
 | Login | `POST /app/api/mobile/user/login` | `username`, `password` (MD5 hex) |
 | Device discovery | `POST /app/api/mobile/deviceUser/getMyDevice` | `openPage=1`, `pageNum=1`, `pageSize=20`, `groupId=0` |
 | Force fresh upload | `POST /app/api/mobile/paramSet/setParam` | `deviceSn=<serial>`, `commands={"FORCE_TRAN":"0"}` (Sync Now) or `{"FORCE_TRAN": ""}` (collector) |
+| Charger priority | `POST /app/api/mobile/paramSet/getParam` | `deviceSn=<serial>`; reads `data.PC` (first token is the active source-priority code) |
 | Group wake | `POST /app/api/mobile/groupUser/synchronization` | `id=<group id>` (default `15997`, Sync Now only) |
 | Latest snapshot | `POST /app/api/mobile/realData/getRealByDeviceSn` | `deviceSn=<serial>` |
 | Hourly telemetry | `POST /app/api/mobile/workInfo/getOneHourList` | `deviceSn=<serial>` (collector) |
@@ -268,7 +275,7 @@ All requests use `Content-Type: application/x-www-form-urlencoded` and the mobil
 ### Login VRT vs request VRT
 
 - **Login** uses the static `TUMCAPP_LOGIN_VRT` value in the `vrt` header. A static value was observed working for login only.
-- **Authenticated requests** (including `setParam` `FORCE_TRAN`, `groupUser/synchronization`, `getRealByDeviceSn`, and `getOneHourList`) do not use a static VRT. Each request needs a VRT computed from the exact form fields sent and the `vrtKey` returned by login. Sign the JSON string value of `commands` exactly as sent: `force-sync` manual wakes send `{"FORCE_TRAN":"0"}`, while the collector sends `{"FORCE_TRAN": ""}`.
+- **Authenticated requests** (including `setParam` `FORCE_TRAN`, `getParam`, `groupUser/synchronization`, `getRealByDeviceSn`, and `getOneHourList`) do not use a static VRT. Each request needs a VRT computed from the exact form fields sent and the `vrtKey` returned by login. Sign the JSON string value of `commands` exactly as sent: `force-sync` manual wakes send `{"FORCE_TRAN":"0"}`, while the collector sends `{"FORCE_TRAN": ""}`.
 - `TUMCAPP_DEVICE_VRT` and `TUMCAPP_DATA_VRT` are obsolete. Do not add them to `.env` or GitHub Actions.
 
 Algorithm implemented by `compute_vrt(vrt_key, form)` in `collector/collect.py`:
@@ -359,10 +366,11 @@ Behavior:
    - `POST /app/api/mobile/groupUser/synchronization` with `id=<TUMCAPP_GROUP_ID or 15997>`.
    - Each wake call reuses the session token, mobile `User-Agent`, and per-request VRT signing. HTTP status and `code` / `message` are logged for both accepted and rejected responses. A failed, timed-out, or non-zero-code wake call logs a warning and never aborts the sync.
    - Waits 2.5 seconds before reading telemetry.
-4. Fetches `getRealByDeviceSn`, selects the newest valid `createTime` (PKT when no offset is present), maps the snapshot to the telemetry columns (`pv_today_kwh` and `battery_temp` stay `null`), and upserts it into `inverter_telemetry`. For manual `wait_for_fresh` calls, if `createTime` is not newer than the previous `recorded_at` in the database, it retries `getRealByDeviceSn` up to 2 more times, 3.5 seconds apart.
-5. Scheduled calls (`wait_for_fresh` false or omitted) never send `FORCE_TRAN` or `synchronization`; the 5-minute cron-job.org poll stays read-only.
-6. Non-duplicate rows run Resend alert evaluation with the 45-minute per-alert cooldown stored in `public.alert_state`; the 9:00 PM PKT daily summary remains unchanged.
-7. Returns:
+4. Fetches `getRealByDeviceSn`, selects the newest valid `createTime` (PKT when no offset is present), maps the snapshot to the telemetry columns (`pv_today_kwh` and `battery_temp` stay `null`, while `charging_current` and `battery_charging_power` come from `chargingCurrent` and `batteryChargingPower`), and upserts it into `inverter_telemetry`. For manual `wait_for_fresh` calls, if `createTime` is not newer than the previous `recorded_at` in the database, it retries `getRealByDeviceSn` up to 2 more times, 3.5 seconds apart.
+5. Best-effort refresh of the `charger_priority_state` cache after the telemetry write: calls `getParam` with `deviceSn=<serial>` when `wait_for_fresh === true`, no cache row exists, or the last attempt is at least 60 minutes old. A successful read parses the first token of `data.PC` and upserts the row; a failed read records `last_attempt_at` without clearing the cached code or failing the sync. Duplicate telemetry writes still refresh the cache.
+6. Scheduled calls (`wait_for_fresh` false or omitted) never send `FORCE_TRAN` or `synchronization`; the 5-minute cron-job.org poll stays read-only apart from the hourly charger-priority read.
+7. Non-duplicate rows run Resend alert evaluation with the 45-minute per-alert cooldown stored in `public.alert_state`; the 9:00 PM PKT daily summary remains unchanged.
+8. Returns:
 
 ```json
 {
@@ -382,7 +390,7 @@ Responses and errors:
 - Missing secrets or Supabase server credentials → `503 server_not_configured`, logged server-side without exposing secret names to the browser.
 - Cooldown active (30 seconds between allowed requests) → `429 rate_limited` with `Retry-After` and `retry_after_seconds`.
 - More than 350 allowed requests in a rolling 24-hour window → `429 daily_limit` with `Retry-After`; the window is global to the project and stored in `public.force_sync_state`. The 5-minute cron job uses 288 calls/day, leaving room for about 62 manual **Sync Now** requests before the limit.
-- Tumcapp login/auth/device/telemetry/signing failures, timeouts, non-JSON responses, or telemetry constraint failures → `502`/`504` with an error code such as `tumcapp_login_failed`, `tumcapp_request_failed`, `tumcapp_unreachable`, or `tumcapp_no_telemetry`; database failures → `500 database_error`. Manual wake-call failures are logged as warnings and do not fail the request; `getRealByDeviceSn` errors still do.
+- Tumcapp login/auth/device/telemetry/signing failures, timeouts, non-JSON responses, or telemetry constraint failures → `502`/`504` with an error code such as `tumcapp_login_failed`, `tumcapp_request_failed`, `tumcapp_unreachable`, or `tumcapp_no_telemetry`; database failures → `500 database_error`. Manual wake-call failures are logged as warnings and do not fail the request; `getRealByDeviceSn` errors still do. Charger-priority fetch/parse (`tumcapp_bad_param_response`) and cache-write failures are warning-only and never fail the sync.
 - The endpoint is intentionally public and unauthenticated at the user level, like the dashboard. Its protections are the secrets requirement, the global rate limiter, CORS headers, and the publishable key configuration; do not remove the rate-limit RPC call. `public.force_sync_state` and `public.claim_force_sync` are revoked from `anon` and `authenticated`.
 
 Required Supabase secrets (project-wide, shared with all functions):
@@ -459,6 +467,8 @@ from public.inverter_telemetry;
 select id, recorded_at, device_sn, source, work_mode,
        pv_w, pv_v, pv_today_kwh, grid_w, grid_v, grid_hz,
        load_w, load_ratio_pct, battery_soc, battery_v, battery_a,
+       charging_current, battery_charging_power,
+       charger_priority_code, charger_priority_fetched_at,
        battery_temp, inverter_temp, created_at,
        age_minutes, connection_status, is_active
 from public.latest_inverter_status;
@@ -507,11 +517,12 @@ Configuration in `dashboard/config.js`:
 Dashboard behavior:
 
 - Header badge queries `latest_inverter_status` on load and recalculates the age and status every 15 seconds without fetching new rows: `LIVE · Active` (emerald pulsing, `<= 12m`), `DELAYED · Xm ago` (amber, `> 12m` and `<= 30m`), or `OFFLINE · Xm ago` (red, `> 30m`). Its tooltip shows the exact snapshot timestamp in `Asia/Karachi` with seconds and `PKT`.
-- Header pills also show the Supabase Realtime status, snapshot age (`Sync: … ago`), and a human-readable work mode such as `Work Mode: Grid Mode (Battery Charging)`.
+- Header pills also show the Supabase Realtime status, snapshot age (`Sync: … ago`), and a human-readable work mode such as `Work Mode: Grid Mode (Line)`.
 - Active fault banner when `work_mode` is `F`, plus a connection-error banner with retry when Supabase queries fail; also an alerts popover, theme picker, and settings dialog (theme, battery capacity, notification preference, reduced motion, sync endpoint/status, reset preferences).
-- Work-mode interpretation for `L` (Grid Mode, Battery Charging), `B` (Battery Mode, Supplying Load), `S` (Standby Mode), `F` (Fault Mode), and `C` (Charge Mode); unknown modes are displayed as raw values with a fallback label.
+- Work-mode interpretation for `L` (Grid Mode, Line), `B` (Battery Mode, Supplying Load), `S` (Standby Mode), `F` (Fault Mode), and `C` (Charge Mode, Charging Battery); unknown modes are displayed as raw values with a fallback label.
 - A glowing circular energy-flow diagram links PV, grid, battery (with SOC ring), inverter, and home load; active flows display animated particles while idle flows are dimmed. Each node is keyboard-focusable and jumps to its KPI card.
-- Five KPI cards: PV Solar (power, yield, array voltage, sparkline), Battery (SOC ring, voltage/current, charging state, estimated remaining), Home Load (power, ratio, today's energy, peak, mini-bars), Grid Input (power, supply voltage, frequency, PV share, sparkline), and Inverter (temperature, efficiency, fan, thermal state). Units adapt in the UI.
+- Five KPI cards: PV Solar (power, yield, array voltage, sparkline), Battery (SOC ring, voltage/current, charging state, estimated remaining, and a charging-source badge while charging), Home Load (power, ratio, today's energy, peak, mini-bars), Grid Input (power, supply voltage, frequency, PV share, sparkline), and Inverter (temperature, efficiency, fan, thermal state). Units adapt in the UI.
+- The battery charging-source badge shows only while charging (`batteryChargingPower > 0` or `chargingCurrent > 0`; falls back to `battery_a > 0.05` for rows with null raw fields). It reads `Source: Solar Only` when the active `charger_priority_code` is `3` (Only Solar) or when `pv_w > 0` and `grid_w <= load_w + 50`; otherwise `Source: Grid Only` when `pv_w <= 10` and `grid_w > 0`; otherwise `Source: Solar + Grid`. The tooltip includes the cached charger-priority code when available.
 - One combined **Power Flow & Battery Trends** chart with PV, Load, Grid (W, left axis), and Battery SOC (%, right axis) datasets, gradient fills, smooth lines, and responsive tick density. Timeframe buttons `Live`, `24h`, `7d`, and `30d` update the heading, range, points, and table window timezone-aware.
 - Realtime subscription on `public.inverter_telemetry` `INSERT` events, plus the 45-second polling fallback, refresh on tab focus/network reconnect, and Realtime/polling status handling. Without a running `force-sync` schedule or manual collection, data ages from `LIVE · Active` to `DELAYED` to `OFFLINE`.
 - **Sync Now** calls `force-sync` with `{"wait_for_fresh": true}`: while in flight it shows `Syncing…`, then shows a result toast (`new snapshot`, `duplicate`, cooldown, missing secrets, or network error) and refreshes live data. The server claims a slot, runs the best-effort `FORCE_TRAN` + group synchronization wake handshake, waits 2.5 seconds, and retries `getRealByDeviceSn` when no newer snapshot arrived; scheduled 5-minute calls stay read-only.
@@ -521,7 +532,7 @@ Dashboard behavior:
 ### PWA and offline behavior
 
 - `dashboard/manifest.webmanifest` defines the installable app (standalone display, `Veyron Solar Monitor`, icons in `dashboard/icons/`); `index.html` links it and sets the theme color.
-- `dashboard/sw.js` registers on load and uses a network-first strategy for same-origin GET requests, caching the app shell in `veyron-monitor-v8`. Navigations fall back to the cached `index.html` when offline, and older caches are deleted on activation.
+- `dashboard/sw.js` registers on load and uses a network-first strategy for same-origin GET requests, caching the app shell in `veyron-monitor-v9`. Navigations fall back to the cached `index.html` when offline, and older caches are deleted on activation.
 - The service worker caches the shell only, not Supabase data; live readings, Realtime, and **Sync Now** still require network connectivity. Increment `CACHE_NAME` when shipping shell changes so installed clients refresh.
 - Service workers require HTTPS (or localhost for testing). Relative `./` URLs keep the PWA working under a subpath; after deployment, hard-reload or clear site data if an older worker remains active.
 

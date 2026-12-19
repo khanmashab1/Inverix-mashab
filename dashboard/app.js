@@ -34,13 +34,15 @@
     "battery_soc",
     "battery_v",
     "battery_a",
+    "charging_current",
+    "battery_charging_power",
     "battery_temp",
     "inverter_temp",
     "work_mode",
     "source",
     "created_at",
   ].join(",");
-  const LATEST_COLUMNS = `${TELEMETRY_COLUMNS},age_minutes,connection_status,is_active`;
+  const LATEST_COLUMNS = `${TELEMETRY_COLUMNS},charger_priority_code,charger_priority_fetched_at,age_minutes,connection_status,is_active`;
 
   const TIMEFRAMES = {
     live: {
@@ -74,7 +76,7 @@
   };
 
   const MODE_INFO = {
-    L: { name: "Grid Mode", description: "Battery Charging" },
+    L: { name: "Grid Mode", description: "Line" },
     B: { name: "Battery Mode", description: "Supplying Load" },
     S: { name: "Standby Mode", description: "Standby" },
     F: { name: "Fault Mode", description: "Check Inverter" },
@@ -557,6 +559,66 @@
     return { label: "Idle", text: "0.0 A", className: "is-idle", flow: "idle" };
   }
 
+  const CHARGER_PRIORITY_LABELS = {
+    "0": "Utility First",
+    "1": "Solar First",
+    "2": "Solar + Utility",
+    "3": "Only Solar",
+  };
+
+  function activeChargerPriorityCode(latest) {
+    const raw = latest?.charger_priority_code;
+    if (raw === null || raw === undefined) return "";
+    return String(raw).trim().split(/\s+/)[0].toUpperCase();
+  }
+
+  function isBatteryCharging(latest) {
+    if (!latest) return false;
+    const chargingPower = toNumber(latest.battery_charging_power);
+    const chargingCurrent = toNumber(latest.charging_current);
+    if (chargingPower !== null && chargingCurrent !== null) {
+      return chargingPower > 0 || chargingCurrent > 0;
+    }
+    const netCurrent = toNumber(latest.battery_a);
+    return netCurrent !== null && netCurrent > 0.05;
+  }
+
+  function describeChargingSource(latest) {
+    if (!isBatteryCharging(latest)) return null;
+    const pv = toNumber(latest.pv_w) ?? 0;
+    const grid = toNumber(latest.grid_w) ?? 0;
+    const load = toNumber(latest.load_w) ?? 0;
+    const priorityCode = activeChargerPriorityCode(latest);
+    const priorityRaw =
+      latest.charger_priority_code === null || latest.charger_priority_code === undefined
+        ? ""
+        : String(latest.charger_priority_code).trim();
+    const onlySolarPriority =
+      priorityCode === "3" || /only\s*solar|solar\s*only/i.test(priorityRaw);
+    const key =
+      onlySolarPriority || (pv > 0 && grid <= load + 50)
+        ? "solar"
+        : pv <= 10 && grid > 0
+          ? "grid"
+          : "hybrid";
+    const labels = {
+      solar: "Solar Only",
+      grid: "Grid Only",
+      hybrid: "Solar + Grid",
+    };
+    const priorityLabel = onlySolarPriority
+      ? "Only Solar"
+      : CHARGER_PRIORITY_LABELS[priorityCode] || "";
+    const prioritySummary = priorityLabel
+      ? `Charger priority: ${priorityLabel}${priorityCode ? ` (PC ${priorityCode})` : ""}.`
+      : "Charger priority unavailable; derived from live PV, grid, and load.";
+    return {
+      key,
+      text: `Source: ${labels[key]}`,
+      title: `Battery charging source from live telemetry. ${prioritySummary}`,
+    };
+  }
+
   function describeTemperature(value) {
     const temperature = toNumber(value);
     if (temperature === null) {
@@ -1003,6 +1065,23 @@
           ? "is-warn"
           : ""
     }`;
+    const chargingSource = describeChargingSource(latest);
+    const chargingSourceEl = byId("battery-charging-source");
+    if (chargingSourceEl) {
+      if (chargingSource) {
+        chargingSourceEl.hidden = false;
+        chargingSourceEl.dataset.source = chargingSource.key;
+        chargingSourceEl.title = chargingSource.title;
+        chargingSourceEl.setAttribute("aria-label", chargingSource.text);
+        setText(byId("battery-charging-source-text"), chargingSource.text);
+      } else {
+        chargingSourceEl.hidden = true;
+        delete chargingSourceEl.dataset.source;
+        chargingSourceEl.removeAttribute("title");
+        chargingSourceEl.removeAttribute("aria-label");
+        setText(byId("battery-charging-source-text"), "Source: \u2014");
+      }
+    }
 
     setText(
       byId("kpi-load-power"),
