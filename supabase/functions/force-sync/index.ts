@@ -1,4 +1,13 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  formatRawAlertCodeLine,
+  getInverterAlertInfo,
+  getInverterCodeMeaning,
+  getInverterRecommendation,
+  getStoredFaultValue,
+  getStoredWarningValues,
+  parseIgnoredWarningCodes,
+} from "../_shared/alertCodes.ts";
 
 const BASE_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -52,6 +61,8 @@ type TelemetryRow = {
   battery_temp: number | null;
   inverter_temp: number | null;
   work_mode: string | null;
+  fault1: string;
+  warning: string[];
 };
 
 type StoredSnapshot = {
@@ -375,6 +386,8 @@ function mapSnapshot(
     battery_temp: null,
     inverter_temp: temperature === null ? null : round(temperature, 2),
     work_mode: optionalText(raw.workMode),
+    fault1: getStoredFaultValue(raw),
+    warning: getStoredWarningValues(raw),
   };
 }
 
@@ -888,29 +901,10 @@ async function parseRequestFlags(request: Request): Promise<RequestFlags> {
 
 const ALERT_COOLDOWN_MS = 45 * 60 * 1000;
 const CRITICAL_FAULT_COOLDOWN_MS = ALERT_COOLDOWN_MS;
-const WARNING_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const DEFAULT_WARNING_ALERT_COOLDOWN_HOURS = 4;
 const INVERTER_ALERT_URL = "https://mashab-inverix.vercel.app";
 const DEFAULT_ALERT_TO = "khanmashab1@gmail.com,mfarooq.jadoon@gmail.com";
 const DEFAULT_ALERT_FROM = "Solar Alerts <onboarding@resend.dev>";
-const INVERTER_CODE_MEANINGS: Record<string, string> = {
-  "01": "Fan locked / fan fault",
-  "02": "Over-temperature or NTC sensor issue",
-  "03": "Battery voltage too high",
-  "04": "Battery voltage too low",
-  "05":
-    "Output short-circuit / internal converter over-temp warning. If Load = 0 W and Temp < 60 °C, this is likely a transient/cloud warning flag.",
-  "06": "Output voltage too high",
-  "07": "Overload time out",
-};
-const INVERTER_CODE_CHECKS: Record<string, string> = {
-  "01": "Inspect the cooling fan and airflow; service the fan if it is locked.",
-  "02": "Check ventilation and the NTC sensor; let the inverter cool before restarting.",
-  "03": "Stop charging and confirm battery voltage and charge settings.",
-  "04": "Reduce load and recharge the battery; check battery and BMS settings.",
-  "05": "Verify the inverter LCD and i.Solar Log before restarting.",
-  "06": "Disconnect sensitive loads and have the output stage inspected.",
-  "07": "Reduce load, let the inverter cool, and investigate recurring overloads.",
-};
 const HTML_ENTITIES: Record<string, string> = {
   "&": "&amp;",
   "<": "&lt;",
@@ -1002,72 +996,17 @@ function escapeHtml(value: unknown): string {
   );
 }
 
-function normalizeInverterCode(value: unknown): string {
-  const text = optionalText(value);
-  if (!text) return "";
-  if (/^\d+$/.test(text)) {
-    return text.replace(/^0+(?=\d)/, "").padStart(2, "0");
-  }
-  return text.toUpperCase();
-}
-
-function isZeroInverterCode(code: string): boolean {
-  return /^0+$/.test(code);
-}
-
-function getInverterFaultCode(raw: JsonRecord): string | null {
-  const text = optionalText(raw.fault1);
-  if (!text) return null;
-  const code = normalizeInverterCode(text);
-  if (!code || isZeroInverterCode(code)) return null;
-  return code;
-}
-
-function getInverterWarningCodes(raw: JsonRecord): string[] {
-  if (!Array.isArray(raw.warning)) return [];
-  const codes = new Set<string>();
-  for (const item of raw.warning) {
-    const value = isRecord(item)
-      ? item.code ?? item.value ?? item.warningCode ?? item.name
-      : item;
-    const code = normalizeInverterCode(value);
-    if (!code || isZeroInverterCode(code)) continue;
-    codes.add(code);
-  }
-  return [...codes];
-}
-
 function getIgnoredWarningCodes(): Set<string> {
-  const raw = (Deno.env.get("IGNORE_WARNING_CODES") ?? "").trim();
-  if (!raw) return new Set<string>();
-  return new Set(
-    raw
-      .split(",")
-      .map((code) => normalizeInverterCode(code))
-      .filter((code) => code && !isZeroInverterCode(code)),
-  );
+  return parseIgnoredWarningCodes(Deno.env.get("IGNORE_WARNING_CODES"));
 }
 
-function getInverterCodeMeaning(code: string): string {
-  return (
-    INVERTER_CODE_MEANINGS[code] ??
-    `Unknown code ${code} — check i.Solar Log / LCD.`
-  );
-}
-
-function getInverterRecommendation(code: string, row: TelemetryRow): string {
-  if (
-    code === "05" &&
-    row.load_w === 0 &&
-    row.inverter_temp !== null &&
-    row.inverter_temp < 60
-  ) {
-    return "Verify the inverter LCD and i.Solar Log; at 0 W load and below 60 °C this may be a transient cloud warning flag.";
+function getWarningAlertCooldownMs(): number {
+  const raw = (Deno.env.get("ALERT_COOLDOWN_WARN_HOURS") ?? "").trim();
+  const hours = Number(raw);
+  if (raw && Number.isFinite(hours) && hours > 0) {
+    return hours * 60 * 60 * 1000;
   }
-  return (
-    INVERTER_CODE_CHECKS[code] ??
-    "Check the inverter LCD and i.Solar Log for details."
-  );
+  return DEFAULT_WARNING_ALERT_COOLDOWN_HOURS * 60 * 60 * 1000;
 }
 
 function formatAlertTime(recordedAt: string): string {
@@ -1086,16 +1025,101 @@ function formatAlertTime(recordedAt: string): string {
   return `${formatted} PKT`;
 }
 
-function buildMetricCell(
-  label: string,
-  value: string,
-  color: string,
-  fontSize = "15px",
-): string {
+type EmailMetric = {
+  label: string;
+  value: string;
+  color: string;
+  fontSize?: string;
+};
+
+type AlertEmailShellOptions = {
+  badge: string;
+  accent: string;
+  accentRgb: string;
+  title: string;
+  bodyHtml: string;
+  ctaLabel?: string;
+  footer?: string;
+};
+
+function buildMetricCell(metric: EmailMetric): string {
+  const fontSize = metric.fontSize ?? "15px";
   return `<td width="50%" style="width:50%;vertical-align:top;background:#0f2035;border:1px solid #1e3a5f;border-radius:10px;padding:10px 12px;">
-    <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#8da4c0;">${escapeHtml(label)}</div>
-    <div style="margin-top:3px;font-size:${fontSize};font-weight:700;color:${color};">${value}</div>
+    <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#8da4c0;">${escapeHtml(metric.label)}</div>
+    <div style="margin-top:3px;font-size:${fontSize};font-weight:700;color:${metric.color};">${escapeHtml(metric.value)}</div>
   </td>`;
+}
+
+function buildMetricGrid(metrics: EmailMetric[]): string {
+  const rows: string[] = [];
+  for (let index = 0; index < metrics.length; index += 2) {
+    const left = buildMetricCell(metrics[index]);
+    const right = metrics[index + 1]
+      ? buildMetricCell(metrics[index + 1])
+      : '<td width="50%" style="width:50%;"></td>';
+    rows.push(`<tr>${left}${right}</tr>`);
+  }
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;margin-top:8px;border-collapse:separate;border-spacing:6px;">
+    ${rows.join("")}
+  </table>`;
+}
+
+function buildSnapshotMetrics(row: TelemetryRow): EmailMetric[] {
+  return [
+    { label: "PV", value: `${row.pv_w} W`, color: "#fbbf24" },
+    { label: "Grid", value: `${row.grid_w} W`, color: "#60a5fa" },
+    { label: "Load", value: `${row.load_w} W`, color: "#c084fc" },
+    {
+      label: "Battery V/%",
+      value: `${row.battery_v} V / ${row.battery_soc}%`,
+      color: "#2dd4bf",
+    },
+    {
+      label: "Temp",
+      value:
+        row.inverter_temp === null ? "\u2014" : `${row.inverter_temp} \u00b0C`,
+      color: "#fb7185",
+    },
+    {
+      label: "Time (PKT)",
+      value: formatAlertTime(row.recorded_at),
+      color: "#e2e8f0",
+      fontSize: "12px",
+    },
+  ];
+}
+
+function emailSectionLabel(label: string): string {
+  return `<div style="font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#8da4c0;">${escapeHtml(label)}</div>`;
+}
+
+function buildAlertEmailShell(options: AlertEmailShellOptions): string {
+  const footer =
+    options.footer ??
+    "Automated alert from Veyron Solar Monitor. Alerts are rate-limited; open the dashboard for live status.";
+  const ctaLabel = options.ctaLabel ?? "Open Dashboard";
+  return `<div style="margin:0;padding:24px 12px;background:#050b15;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#e5edf8;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:0 auto;border-collapse:collapse;">
+    <tr>
+      <td style="background:#0a1424;border:1px solid #1e3a5f;border-radius:16px;padding:24px;">
+        <div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#8da4c0;">Veyron Solar Monitor</div>
+        <div style="margin-top:12px;line-height:1.6;">
+          <span style="display:inline-block;padding:5px 10px;border-radius:999px;background:rgba(${options.accentRgb},0.14);border:1px solid rgba(${options.accentRgb},0.55);color:${options.accent};font-size:11px;font-weight:700;letter-spacing:0.08em;">${escapeHtml(options.badge)}</span>
+          <span style="display:inline-block;margin-left:6px;font-size:16px;font-weight:700;color:#f2f7ff;">${escapeHtml(options.title)}</span>
+        </div>
+        ${options.bodyHtml}
+        <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:20px;border-collapse:collapse;">
+          <tr>
+            <td style="border-radius:8px;background:${options.accent};">
+              <a href="${INVERTER_ALERT_URL}" style="display:inline-block;padding:11px 18px;border-radius:8px;color:#07101f;font-size:13px;font-weight:700;text-decoration:none;">${escapeHtml(ctaLabel)} &rarr;</a>
+            </td>
+          </tr>
+        </table>
+        <div style="margin-top:20px;padding-top:14px;border-top:1px solid #1e3a5f;font-size:11px;line-height:1.55;color:#64748b;">${escapeHtml(footer)}</div>
+      </td>
+    </tr>
+  </table>
+</div>`;
 }
 
 function buildInverterIssueEmail(
@@ -1105,80 +1129,32 @@ function buildInverterIssueEmail(
   row: TelemetryRow,
 ): string {
   const isFault = kind === "fault";
-  const badge = isFault ? "CRITICAL FAULT" : "WARNING";
   const accent = isFault ? "#f87171" : "#fbbf24";
   const accentRgb = isFault ? "248, 113, 113" : "251, 191, 36";
   const meaning = getInverterCodeMeaning(code);
-  const recommendation = getInverterRecommendation(code, row);
-  const faultRaw = optionalText(raw.fault1) ?? "0";
-  const warningRaw = Array.isArray(raw.warning)
-    ? JSON.stringify(raw.warning)
-    : "[]";
-  const rawLine = isFault
-    ? warningRaw === "[]"
-      ? `fault1=${faultRaw}`
-      : `fault1=${faultRaw} | warning=${warningRaw}`
-    : `warning=${warningRaw} | fault1=${faultRaw}`;
-  const tempText =
-    row.inverter_temp === null ? "&mdash;" : `${row.inverter_temp} &deg;C`;
-  const metricRows = [
-    [
-      buildMetricCell("PV", `${row.pv_w} W`, "#fbbf24"),
-      buildMetricCell("Grid", `${row.grid_w} W`, "#60a5fa"),
-    ],
-    [
-      buildMetricCell("Load", `${row.load_w} W`, "#c084fc"),
-      buildMetricCell(
-        "Battery",
-        `${row.battery_v} V &middot; ${row.battery_soc}%`,
-        "#2dd4bf",
-      ),
-    ],
-    [
-      buildMetricCell("Temp", tempText, "#fb7185"),
-      buildMetricCell(
-        "Time (PKT)",
-        formatAlertTime(row.recorded_at),
-        "#e2e8f0",
-        "12px",
-      ),
-    ],
-  ]
-    .map((cells) => `<tr>${cells[0]}${cells[1]}</tr>`)
-    .join("");
+  const recommendation = getInverterRecommendation(code, {
+    loadW: row.load_w,
+    tempC: row.inverter_temp,
+  });
+  const rawLine = formatRawAlertCodeLine(raw);
+  const bodyHtml = `
+    <div style="margin-top:20px;">${emailSectionLabel("Meaning")}</div>
+    <div style="margin-top:5px;font-size:16px;font-weight:700;line-height:1.45;color:#f2f7ff;">${escapeHtml(meaning)}</div>
+    <div style="margin-top:8px;font-size:12px;line-height:1.5;color:#8da4c0;">Raw code: <code style="font-family:Consolas,Monaco,monospace;color:#cbd5e1;">${escapeHtml(rawLine)}</code></div>
+    <div style="margin-top:18px;">${emailSectionLabel("Current Snapshot")}</div>
+    ${buildMetricGrid(buildSnapshotMetrics(row))}
+    <div style="margin-top:18px;padding:12px 14px;background:#0f2035;border-left:3px solid ${accent};border-radius:8px;">
+      <div style="font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:${accent};">Recommended Check</div>
+      <div style="margin-top:5px;font-size:13px;line-height:1.55;color:#cbd5e1;">${escapeHtml(recommendation)}</div>
+    </div>`;
 
-  return `<div style="margin:0;padding:24px 12px;background:#050b15;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#e5edf8;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:0 auto;border-collapse:collapse;">
-    <tr>
-      <td style="background:#0a1424;border:1px solid #1e3a5f;border-radius:16px;padding:24px;">
-        <div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#8da4c0;">Veyron Solar Monitor</div>
-        <div style="margin-top:12px;">
-          <span style="display:inline-block;padding:5px 10px;border-radius:999px;background:rgba(${accentRgb},0.14);border:1px solid rgba(${accentRgb},0.55);color:${accent};font-size:11px;font-weight:700;letter-spacing:0.08em;">${badge}</span>
-          <span style="display:inline-block;margin-left:6px;font-size:16px;font-weight:700;color:#f2f7ff;">Inverex Veyron 4kW</span>
-        </div>
-        <div style="margin-top:20px;font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#8da4c0;">Meaning</div>
-        <div style="margin-top:5px;font-size:16px;font-weight:700;line-height:1.45;color:#f2f7ff;">${escapeHtml(meaning)}</div>
-        <div style="margin-top:8px;font-size:12px;line-height:1.5;color:#8da4c0;">Raw code: <code style="font-family:Consolas,Monaco,monospace;color:#cbd5e1;">${escapeHtml(rawLine)}</code></div>
-        <div style="margin-top:18px;font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#8da4c0;">Current Snapshot</div>
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;margin-top:8px;border-collapse:separate;border-spacing:6px;">
-          ${metricRows}
-        </table>
-        <div style="margin-top:18px;padding:12px 14px;background:#0f2035;border-left:3px solid ${accent};border-radius:8px;">
-          <div style="font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:${accent};">Recommended check</div>
-          <div style="margin-top:5px;font-size:13px;line-height:1.55;color:#cbd5e1;">${escapeHtml(recommendation)}</div>
-        </div>
-        <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:20px;border-collapse:collapse;">
-          <tr>
-            <td style="border-radius:8px;background:${accent};">
-              <a href="${INVERTER_ALERT_URL}" style="display:inline-block;padding:11px 18px;border-radius:8px;color:#07101f;font-size:13px;font-weight:700;text-decoration:none;">Open Live Dashboard &rarr;</a>
-            </td>
-          </tr>
-        </table>
-        <div style="margin-top:20px;padding-top:14px;border-top:1px solid #1e3a5f;font-size:11px;line-height:1.55;color:#64748b;">Automated alert from Veyron Solar Monitor. Alerts are rate-limited; open the dashboard for live status.</div>
-      </td>
-    </tr>
-  </table>
-</div>`;
+  return buildAlertEmailShell({
+    badge: isFault ? "CRITICAL FAULT" : "WARNING",
+    accent,
+    accentRgb,
+    title: "Inverex Veyron 4kW",
+    bodyHtml,
+  });
 }
 
 async function sendInverterIssueAlerts(
@@ -1186,8 +1162,9 @@ async function sendInverterIssueAlerts(
   raw: JsonRecord,
   row: TelemetryRow,
 ): Promise<void> {
-  const faultCode = getInverterFaultCode(raw);
-  if (faultCode) {
+  const alertInfo = getInverterAlertInfo(raw, getIgnoredWarningCodes());
+  if (alertInfo.severity === "critical" && alertInfo.faultCode) {
+    const faultCode = alertInfo.faultCode;
     const alertKey = `inverter_fault_${faultCode}`;
     if (!(await canSendAlert(supabase, alertKey, CRITICAL_FAULT_COOLDOWN_MS))) {
       return;
@@ -1202,13 +1179,11 @@ async function sendInverterIssueAlerts(
     return;
   }
 
-  const ignored = getIgnoredWarningCodes();
-  const warningCodes = getInverterWarningCodes(raw).filter(
-    (code) => !ignored.has(code),
-  );
-  for (const code of warningCodes) {
+  if (alertInfo.severity !== "warning") return;
+  const warningCooldownMs = getWarningAlertCooldownMs();
+  for (const code of alertInfo.warningCodes) {
     const alertKey = `inverter_warning_${code}`;
-    if (!(await canSendAlert(supabase, alertKey, WARNING_ALERT_COOLDOWN_MS))) {
+    if (!(await canSendAlert(supabase, alertKey, warningCooldownMs))) {
       continue;
     }
     const sent = await sendResendEmail(
@@ -1221,6 +1196,29 @@ async function sendInverterIssueAlerts(
   }
 }
 
+function buildTriggeredAlertEmail(
+  severity: "critical" | "warning",
+  detailHtml: string,
+  row: TelemetryRow,
+): string {
+  const isCritical = severity === "critical";
+  const accent = isCritical ? "#f87171" : "#fbbf24";
+  const accentRgb = isCritical ? "248, 113, 113" : "251, 191, 36";
+  const bodyHtml = `
+    <div style="margin-top:20px;">${emailSectionLabel("Alert Details")}</div>
+    <div style="margin-top:5px;font-size:15px;font-weight:700;line-height:1.55;color:#f2f7ff;">${detailHtml}</div>
+    <div style="margin-top:18px;">${emailSectionLabel("Current Snapshot")}</div>
+    ${buildMetricGrid(buildSnapshotMetrics(row))}`;
+
+  return buildAlertEmailShell({
+    badge: isCritical ? "CRITICAL" : "WARNING",
+    accent,
+    accentRgb,
+    title: "Inverex Veyron 4kW",
+    bodyHtml,
+  });
+}
+
 async function evaluateAndSendAlerts(
   supabase: ReturnType<typeof createClient>,
   raw: JsonRecord,
@@ -1230,7 +1228,13 @@ async function evaluateAndSendAlerts(
   const tempC = toOptionalNumber(raw.innerTemperature) ?? row.inverter_temp;
   const loadW = toOptionalNumber(raw.acOutputActivePowerTotal) ?? row.load_w;
 
-  const triggered: Array<{ key: string; subject: string; value: string; detail: string }> = [];
+  const triggered: Array<{
+    key: string;
+    subject: string;
+    value: string;
+    detail: string;
+    severity: "critical" | "warning";
+  }> = [];
 
   if (batteryV > 0 && batteryV < 21.8) {
     triggered.push({
@@ -1238,6 +1242,7 @@ async function evaluateAndSendAlerts(
       subject: `CRITICAL: Low Battery Voltage (${batteryV.toFixed(1)} V)`,
       value: `${batteryV.toFixed(1)}V`,
       detail: `Battery voltage dropped to <b>${batteryV.toFixed(1)} V</b> (critical threshold &lt; 21.8 V).`,
+      severity: "critical",
     });
   } else if (batteryV > 0 && batteryV < 23.0) {
     triggered.push({
@@ -1245,6 +1250,7 @@ async function evaluateAndSendAlerts(
       subject: `WARNING: Low Battery Voltage (${batteryV.toFixed(1)} V)`,
       value: `${batteryV.toFixed(1)}V`,
       detail: `Battery voltage is <b>${batteryV.toFixed(1)} V</b> (warning threshold &lt; 23.0 V).`,
+      severity: "warning",
     });
   }
 
@@ -1254,6 +1260,7 @@ async function evaluateAndSendAlerts(
       subject: `WARNING: High Inverter Temp (${tempC.toFixed(1)} °C)`,
       value: `${tempC.toFixed(1)}C`,
       detail: `Inverter inner temperature reached <b>${tempC.toFixed(1)} &deg;C</b> (&ge; 55 &deg;C).`,
+      severity: "warning",
     });
   }
 
@@ -1263,6 +1270,7 @@ async function evaluateAndSendAlerts(
       subject: `WARNING: High Home Load (${Math.round(loadW)} W)`,
       value: `${Math.round(loadW)}W`,
       detail: `Home load is <b>${Math.round(loadW)} W</b> (&ge; 3200 W).`,
+      severity: "warning",
     });
   }
 
@@ -1270,15 +1278,7 @@ async function evaluateAndSendAlerts(
 
   for (const alert of triggered) {
     if (!(await canSendAlert(supabase, alert.key, ALERT_COOLDOWN_MS))) continue;
-    const html = `
-      <div style="font-family:sans-serif;max-width:520px;line-height:1.5;color:#0f172a">
-        <h2 style="margin:0 0 8px">Inverex Veyron 4kW Alert</h2>
-        <p>${alert.detail}</p>
-        <p style="font-size:13px;color:#475569">
-          PV: ${row.pv_w} W &middot; Grid: ${row.grid_w} W &middot; Load: ${row.load_w} W &middot;
-          Battery: ${row.battery_v} V (${row.battery_soc}%) &middot; Temp: ${row.inverter_temp ?? "—"} &deg;C
-        </p>
-      </div>`;
+    const html = buildTriggeredAlertEmail(alert.severity, alert.detail, row);
     const sent = await sendResendEmail(alert.subject, html);
     if (sent) {
       await markAlertSent(supabase, alert.key, alert.value);
@@ -1298,6 +1298,64 @@ function getPktDateInfo(now = new Date()): { dateStr: string; hour: number; dayS
     hour: pkt.getUTCHours(),
     dayStartIso: new Date(dayStartUtcMs).toISOString(),
   };
+}
+
+function buildDailySummaryEmail(
+  dateStr: string,
+  snapshotCount: number,
+  pvKwh: string,
+  loadKwh: string,
+  peakLoadW: number,
+  minBatteryV: number | null,
+  maxTempC: number | null,
+): string {
+  const metrics: EmailMetric[] = [
+    { label: "PV Yield", value: `${pvKwh} kWh`, color: "#fbbf24" },
+    { label: "Load Used", value: `${loadKwh} kWh`, color: "#c084fc" },
+    { label: "Peak Load", value: `${Math.round(peakLoadW)} W`, color: "#60a5fa" },
+    {
+      label: "Lowest Battery Voltage",
+      value: minBatteryV !== null ? `${minBatteryV.toFixed(1)} V` : "\u2014",
+      color: "#2dd4bf",
+    },
+    {
+      label: "Max Inverter Temp",
+      value: maxTempC !== null ? `${maxTempC.toFixed(1)} \u00b0C` : "\u2014",
+      color: "#fb7185",
+    },
+    { label: "Snapshot Count", value: `${snapshotCount}`, color: "#e2e8f0" },
+  ];
+  const bodyHtml = `
+    <div style="margin-top:20px;font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#8da4c0;">Daily Summary</div>
+    <div style="margin-top:5px;font-size:18px;font-weight:700;line-height:1.4;color:#f2f7ff;">${escapeHtml(dateStr)} &middot; 9:00 PM PKT</div>
+    <div style="margin-top:18px;font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#8da4c0;">Energy &amp; Environment</div>
+    ${buildMetricGrid(metrics)}
+    <div style="margin-top:14px;font-size:12px;line-height:1.55;color:#8da4c0;">Based on ${snapshotCount} snapshots today across Asia/Karachi (PKT).</div>`;
+
+  return buildAlertEmailShell({
+    badge: "DAILY SUMMARY",
+    accent: "#60a5fa",
+    accentRgb: "96, 165, 250",
+    title: "Inverex Veyron 4kW",
+    bodyHtml,
+    footer:
+      "Automated daily summary from Veyron Solar Monitor \u00b7 9:00 PM PKT.",
+  });
+}
+
+function buildTestAlertEmail(): string {
+  const bodyHtml = `
+    <div style="margin-top:20px;font-size:18px;font-weight:700;line-height:1.4;color:#f2f7ff;">Test Alert Successful</div>
+    <div style="margin-top:10px;font-size:13px;line-height:1.6;color:#cbd5e1;">Resend email alerting is configured and working for your Inverex Veyron 4kW dashboard.</div>`;
+
+  return buildAlertEmailShell({
+    badge: "TEST ALERT",
+    accent: "#34d399",
+    accentRgb: "52, 211, 153",
+    title: "Inverex Veyron 4kW",
+    bodyHtml,
+    footer: "Automated test alert from Veyron Solar Monitor.",
+  });
 }
 
 async function sendDailySummaryIfDue(
@@ -1361,18 +1419,15 @@ async function sendDailySummaryIfDue(
 
   const pvKwh = (pvWh / 1000).toFixed(2);
   const loadKwh = (loadWh / 1000).toFixed(2);
-  const html = `
-    <div style="font-family:sans-serif;max-width:520px;line-height:1.6;color:#0f172a">
-      <h2 style="margin:0 0 8px">Inverex Veyron 4kW &mdash; Daily Summary (${pkt.dateStr})</h2>
-      <ul style="padding-left:18px;margin:8px 0">
-        <li><b>PV Yield:</b> ${pvKwh} kWh</li>
-        <li><b>Load Used:</b> ${loadKwh} kWh</li>
-        <li><b>Peak Load:</b> ${Math.round(peakLoadW)} W</li>
-        <li><b>Lowest Battery Voltage:</b> ${minBatteryV !== null ? minBatteryV.toFixed(1) + " V" : "—"}</li>
-        <li><b>Max Inverter Temp:</b> ${maxTempC !== null ? maxTempC.toFixed(1) + " &deg;C" : "—"}</li>
-      </ul>
-      <p style="font-size:12px;color:#64748b">Based on ${rows.length} snapshots today (Asia/Karachi).</p>
-    </div>`;
+  const html = buildDailySummaryEmail(
+    pkt.dateStr,
+    rows.length,
+    pvKwh,
+    loadKwh,
+    peakLoadW,
+    minBatteryV,
+    maxTempC,
+  );
 
   const sent = await sendResendEmail(`Daily Solar Summary (${pkt.dateStr})`, html);
   if (sent) {
@@ -1498,10 +1553,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
   if (flags.testAlert) {
     const sent = await sendResendEmail(
       "Test Alert — Inverex Veyron 4kW Solar Monitor",
-      `<div style="font-family:sans-serif;max-width:520px;line-height:1.5;color:#0f172a">
-        <h2 style="margin:0 0 8px">Test Alert Successful</h2>
-        <p>Resend email alerting is configured and working for your Inverex Veyron 4kW dashboard.</p>
-      </div>`,
+      buildTestAlertEmail(),
     );
     return respond({ ok: true, test_alert_sent: sent });
   }

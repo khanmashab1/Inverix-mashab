@@ -168,15 +168,15 @@
     </header>
 
     <div class="banner-stack">
-      <section class="alert alert-danger" id="fault-banner" role="alert" hidden>
+      <section class="alert alert-danger live-alert-banner" id="fault-banner" role="alert" aria-live="assertive" hidden>
         <div class="alert-icon" aria-hidden="true">
           <svg class="icon"><use href="#icon-alert"></use></svg>
         </div>
         <div class="alert-copy">
-          <strong>Inverter fault reported</strong>
-          <span>Check the inverter display. Work mode is reporting a fault.</span>
+          <strong id="fault-title">Critical fault active</strong>
+          <span id="fault-detail"></span>
         </div>
-        <span class="alert-code">Mode <b id="fault-code">&mdash;</b></span>
+        <div class="alert-codes" id="fault-codes"></div>
       </section>
 
       <section class="alert alert-warning" id="error-banner" role="alert" hidden>
@@ -859,6 +859,10 @@
           </span>
           <span class="summary-meta">
             <span class="table-count" id="table-count">0 snapshots</span>
+            <button type="button" class="history-warning-badge" id="history-warning-shortcut" title="Show today's warnings and faults">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"></use></svg>
+              <span id="history-warning-count">0 warnings today</span>
+            </button>
             <button type="button" class="btn btn-ghost btn-small" id="open-history-button">View All History &rarr;</button>
             <svg class="icon summary-chevron" aria-hidden="true"><use href="#icon-chevron"></use></svg>
           </span>
@@ -898,6 +902,12 @@
           </div>
         </div>
         <button type="button" class="btn" id="export-csv-button">Export CSV</button>
+      </div>
+
+      <div class="history-alert-tabs" id="history-alert-tabs" role="tablist" aria-label="Alert filter">
+        <button type="button" class="history-alert-tab is-active" data-history-alert-filter="all" role="tab" aria-selected="true">All Snapshots</button>
+        <button type="button" class="history-alert-tab" data-history-alert-filter="warnings" role="tab" aria-selected="false">Warnings &amp; Faults</button>
+        <button type="button" class="history-alert-tab" data-history-alert-filter="critical" role="tab" aria-selected="false">Critical Only</button>
       </div>
 
       <div class="history-filters">
@@ -946,6 +956,7 @@
             <tr>
               <th scope="col">Time (PKT)</th>
               <th scope="col">Mode</th>
+              <th scope="col">Alert</th>
               <th scope="col" class="num">PV (W)</th>
               <th scope="col" class="num">Grid (W)</th>
               <th scope="col" class="num">Load (W)</th>
@@ -956,7 +967,7 @@
             </tr>
           </thead>
           <tbody id="history-table-body">
-            <tr><td colspan="9" class="table-empty">Loading history&hellip;</td></tr>
+            <tr><td colspan="10" class="table-empty">Loading history&hellip;</td></tr>
           </tbody>
         </table>
       </div>

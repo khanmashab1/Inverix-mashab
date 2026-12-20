@@ -39,6 +39,8 @@
     "battery_temp",
     "inverter_temp",
     "work_mode",
+    "fault1",
+    "warning",
     "source",
     "created_at",
   ].join(",");
@@ -86,6 +88,33 @@
   const SOURCE_LABELS = {
     tumcapp_cloud: "Tumcapp cloud",
     demo: "Demo generator",
+  };
+
+  const INVERTER_CODE_MEANINGS = {
+    "01": "Fan locked / fan fault",
+    "02": "Over-temperature or NTC sensor issue",
+    "03": "Battery voltage too high",
+    "04": "Battery voltage too low",
+    "05":
+      "Output short-circuit / internal converter over-temp warning. If Load = 0 W and Temp < 60 °C, this is likely a transient/cloud warning flag.",
+    "06": "Output voltage too high",
+    "07": "Overload time out",
+  };
+
+  const INVERTER_CODE_CHECKS = {
+    "01": "Inspect the cooling fan and airflow; service the fan if it is locked.",
+    "02": "Check ventilation and the NTC sensor; let the inverter cool before restarting.",
+    "03": "Stop charging and confirm battery voltage and charge settings.",
+    "04": "Reduce load and recharge the battery; check battery and BMS settings.",
+    "05": "Verify the inverter LCD and i.Solar Log before restarting.",
+    "06": "Disconnect sensitive loads and have the output stage inspected.",
+    "07": "Reduce load, let the inverter cool, and investigate recurring overloads.",
+  };
+
+  const HISTORY_ALERT_FILTER_LABELS = {
+    all: "",
+    warnings: "Warnings & Faults",
+    critical: "Critical Only",
   };
 
   const REALTIME_VIEW = {
@@ -227,6 +256,9 @@
     historyPageSize: 20,
     historyTotal: 0,
     historyRows: [],
+    historyAlertFilter: "all",
+    todayAlertCount: 0,
+    todayAlertCountRequestId: 0,
   };
 
   function byId(id) {
@@ -251,7 +283,9 @@
     notificationCount: byId("notification-count"),
     settingsButton: byId("settings-button"),
     faultBanner: byId("fault-banner"),
-    faultCode: byId("fault-code"),
+    faultTitle: byId("fault-title"),
+    faultDetail: byId("fault-detail"),
+    faultCodes: byId("fault-codes"),
     errorBanner: byId("error-banner"),
     errorMessage: byId("error-message"),
     errorRetry: byId("error-retry"),
@@ -264,6 +298,8 @@
     historyRange: byId("history-range"),
     historyPoints: byId("history-points"),
     tableCount: byId("table-count"),
+    historyWarningShortcut: byId("history-warning-shortcut"),
+    historyWarningCount: byId("history-warning-count"),
     readingsBody: byId("readings-body"),
     footerUpdated: byId("footer-updated"),
     themePopover: byId("theme-popover"),
@@ -1146,39 +1182,236 @@
     renderLoadBars(rows);
   }
 
-  function readingRowHtml(reading) {
+  function normalizeInverterCode(value) {
+    if (value === null || value === undefined) return "";
+    const text = String(value).trim();
+    if (!text) return "";
+    if (/^\d+$/.test(text)) {
+      return text.replace(/^0+(?=\d)/, "").padStart(2, "0");
+    }
+    return text.toUpperCase();
+  }
+
+  function isZeroInverterCode(code) {
+    return /^0+$/.test(code);
+  }
+
+  function readingWarningValues(reading) {
+    let raw = reading ? reading.warning : null;
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (!trimmed) return [];
+      try {
+        raw = JSON.parse(trimmed);
+      } catch (_) {
+        return [];
+      }
+    }
+    return Array.isArray(raw) ? raw : [];
+  }
+
+  function getReadingFaultCode(reading) {
+    const code = normalizeInverterCode(reading ? reading.fault1 : null);
+    if (!code || isZeroInverterCode(code)) return null;
+    return code;
+  }
+
+  function getReadingWarningCodes(reading) {
+    const codes = [];
+    const seen = new Set();
+    for (const item of readingWarningValues(reading)) {
+      const value =
+        item && typeof item === "object" && !Array.isArray(item)
+          ? item.code ?? item.value ?? item.warningCode ?? item.name
+          : item;
+      const code = normalizeInverterCode(value);
+      if (!code || isZeroInverterCode(code) || seen.has(code)) continue;
+      seen.add(code);
+      codes.push(code);
+    }
+    return codes;
+  }
+
+  function getReadingAlertInfo(reading) {
+    const faultCode = getReadingFaultCode(reading);
+    const warningCodes = faultCode ? [] : getReadingWarningCodes(reading);
+    const severity = faultCode
+      ? "critical"
+      : warningCodes.length > 0
+        ? "warning"
+        : "none";
+    return {
+      severity,
+      faultCode,
+      warningCodes,
+      hasAlert: severity !== "none",
+    };
+  }
+
+  function inverterCodeMeaning(code) {
+    return (
+      INVERTER_CODE_MEANINGS[code] ||
+      `Unknown code ${code} \u2014 check i.Solar Log / LCD.`
+    );
+  }
+
+  function inverterCodeCheck(code, reading) {
+    if (code === "05") {
+      const load = toNumber(reading.load_w);
+      const temperature = toNumber(reading.inverter_temp);
+      if (load === 0 && temperature !== null && temperature < 60) {
+        return "Verify the inverter LCD and i.Solar Log; at 0 W load and below 60 \u00b0C this may be a transient cloud warning flag.";
+      }
+    }
+    return (
+      INVERTER_CODE_CHECKS[code] ||
+      "Check the inverter LCD and i.Solar Log for details."
+    );
+  }
+
+  function alertPillHtml(kind, code) {
+    const isFault = kind === "fault";
+    const label = isFault ? `FAULT F${code}` : `WARN ${code}`;
+    return `<span class="alert-pill ${isFault ? "is-fault" : "is-warning"}">${escapeHtml(label)}</span>`;
+  }
+
+  function readingAlertPillsHtml(info) {
+    const pills = [];
+    if (info.faultCode) pills.push(alertPillHtml("fault", info.faultCode));
+    for (const code of info.warningCodes) {
+      pills.push(alertPillHtml("warning", code));
+    }
+    return pills.join("");
+  }
+
+  function readingRawWarningJson(reading) {
+    return JSON.stringify(readingWarningValues(reading));
+  }
+
+  function readingRawFaultValue(reading) {
+    const value = reading ? reading.fault1 : null;
+    if (value === null || value === undefined) return "0";
+    const text = String(value).trim();
+    return text || "0";
+  }
+
+  function historyAlertDetailId(reading, index) {
+    const source = readingId(reading);
+    const safe =
+      source !== null
+        ? source.replace(/[^0-9A-Za-z_-]/g, "")
+        : String(reading._time);
+    return `history-alert-detail-${safe || "row"}-${index}`;
+  }
+
+  function historyAlertCellHtml(info, detailId) {
+    if (!info.hasAlert) return '<span class="fault-none">\u2014</span>';
+    return `<button type="button" class="alert-cell-button" data-alert-toggle aria-expanded="false" aria-controls="${escapeHtml(detailId)}" title="Show alert details">${readingAlertPillsHtml(info)}<svg class="icon alert-toggle-chevron" aria-hidden="true"><use href="#icon-chevron"></use></svg></button>`;
+  }
+
+  function historyAlertDetailRowHtml(reading, info, detailId) {
     const date = new Date(reading._time);
-    const id = readingId(reading);
-    const isNew = state.highlightId !== null && String(state.highlightId) === id;
+    const issues = [];
+    if (info.faultCode) {
+      issues.push(`<div class="alert-detail-issue is-fault">
+        <span class="alert-pill is-fault">FAULT F${escapeHtml(info.faultCode)}</span>
+        <div><strong>${escapeHtml(inverterCodeMeaning(info.faultCode))}</strong><span>${escapeHtml(inverterCodeCheck(info.faultCode, reading))}</span></div>
+      </div>`);
+    }
+    for (const code of info.warningCodes) {
+      issues.push(`<div class="alert-detail-issue is-warning">
+        <span class="alert-pill is-warning">WARN ${escapeHtml(code)}</span>
+        <div><strong>${escapeHtml(inverterCodeMeaning(code))}</strong><span>${escapeHtml(inverterCodeCheck(code, reading))}</span></div>
+      </div>`);
+    }
+    const rawLine = `warning=${readingRawWarningJson(reading)} \u00b7 fault1=${readingRawFaultValue(reading)}`;
+    const metrics = [
+      ["PV", formatWithUnit(reading.pv_w, 0, "W")],
+      ["Grid", formatWithUnit(reading.grid_w, 0, "W")],
+      ["Load", formatWithUnit(reading.load_w, 0, "W")],
+      [
+        "Battery",
+        `${formatWithUnit(reading.battery_v, 1, "V")} / ${formatPercent(reading.battery_soc, 1)}`,
+      ],
+      ["Temp", formatWithUnit(reading.inverter_temp, 1, "\u00b0C")],
+    ];
+    const metricHtml = metrics
+      .map(
+        ([label, value]) =>
+          `<span>${escapeHtml(label)} <b>${escapeHtml(value)}</b></span>`,
+      )
+      .join("");
+    return `<tr class="history-alert-detail-row" id="${escapeHtml(detailId)}" hidden>
+      <td colspan="10">
+        <div class="alert-detail-grid">
+          <div class="alert-detail-issues">${issues.join("")}</div>
+          <div class="alert-detail-raw"><span>Raw values</span><code>${escapeHtml(rawLine)}</code></div>
+          <div class="alert-detail-metrics">${metricHtml}<span>Time <b><time datetime="${escapeHtml(reading.recorded_at)}">${escapeHtml(badgeTimeFormatter.format(date))} PKT</time></b></span></div>
+        </div>
+      </td>
+    </tr>`;
+  }
+
+  function readingTimeCellHtml(reading) {
+    const date = new Date(reading._time);
+    return `<td><time datetime="${escapeHtml(reading.recorded_at)}" title="${escapeHtml(fullTimeFormatter.format(date))}"><span class="cell-time">${escapeHtml(tableTimeFormatter.format(date))}</span><span class="cell-date">${escapeHtml(tableDateFormatter.format(date))}</span></time></td>`;
+  }
+
+  function readingModeCellHtml(reading) {
     const rawMode =
       reading.work_mode === null || reading.work_mode === undefined
         ? ""
         : String(reading.work_mode).trim().toUpperCase();
-    const modeHtml = rawMode
-      ? `<span class="mode-pill-cell" data-mode="${escapeHtml(rawMode)}">${escapeHtml(rawMode)}</span>`
-      : `<span class="fault-none">\u2014</span>`;
+    return rawMode
+      ? `<td><span class="mode-pill-cell" data-mode="${escapeHtml(rawMode)}">${escapeHtml(rawMode)}</span></td>`
+      : '<td><span class="fault-none">\u2014</span></td>';
+  }
+
+  function readingValueCellsHtml(reading) {
     const voltage = toNumber(reading.battery_v);
     const current = describeBatteryCurrent(reading.battery_a);
-    const currentSub = current.flow !== "idle"
-      ? `<span class="cell-sub ${current.className}">${escapeHtml(current.text)} ${escapeHtml(current.flow)}</span>`
-      : `<span class="cell-sub ${current.className}">${escapeHtml(current.text)}</span>`;
+    const currentSub =
+      current.flow !== "idle"
+        ? `<span class="cell-sub ${current.className}">${escapeHtml(current.text)} ${escapeHtml(current.flow)}</span>`
+        : `<span class="cell-sub ${current.className}">${escapeHtml(current.text)}</span>`;
     const temperature = toNumber(reading.inverter_temp);
     const batteryTemperature = toNumber(reading.battery_temp);
     const pvPower = toNumber(reading.pv_w);
     const gridPower = toNumber(reading.grid_w);
     const loadPower = toNumber(reading.load_w);
     const soc = toNumber(reading.battery_soc);
-    return `<tr${isNew ? ' class="is-new"' : ""}>
-      <td><time datetime="${escapeHtml(reading.recorded_at)}" title="${escapeHtml(fullTimeFormatter.format(date))}"><span class="cell-time">${escapeHtml(tableTimeFormatter.format(date))}</span><span class="cell-date">${escapeHtml(tableDateFormatter.format(date))}</span></time></td>
-      <td>${modeHtml}</td>
-      <td class="num">${pvPower === null ? "\u2014" : formatNumber(pvPower, 0)}</td>
+    return `<td class="num">${pvPower === null ? "\u2014" : formatNumber(pvPower, 0)}</td>
       <td class="num">${gridPower === null ? "\u2014" : formatNumber(gridPower, 0)}</td>
       <td class="num">${loadPower === null ? "\u2014" : formatNumber(loadPower, 0)}</td>
       <td class="num"><span class="cell-main">${voltage === null ? "\u2014" : `${formatNumber(voltage, 1)} V`}</span>${currentSub}</td>
       <td class="num">${soc === null ? "\u2014" : `${formatNumber(soc, 1)}%`}</td>
       <td class="num">${temperature === null ? "\u2014" : `${formatNumber(temperature, 1)}\u00b0`}</td>
-      <td class="num">${batteryTemperature === null ? "\u2014" : `${formatNumber(batteryTemperature, 1)}\u00b0`}</td>
-    </tr>`;
+      <td class="num">${batteryTemperature === null ? "\u2014" : `${formatNumber(batteryTemperature, 1)}\u00b0`}</td>`;
+  }
+
+  function readingRowHtml(reading) {
+    const id = readingId(reading);
+    const isNew = state.highlightId !== null && String(state.highlightId) === id;
+    return `<tr${isNew ? ' class="is-new"' : ""}>${readingTimeCellHtml(reading)}${readingModeCellHtml(reading)}${readingValueCellsHtml(reading)}</tr>`;
+  }
+
+  function historyRowHtml(reading, index) {
+    const info = getReadingAlertInfo(reading);
+    const id = readingId(reading);
+    const isNew = state.highlightId !== null && String(state.highlightId) === id;
+    const detailId = historyAlertDetailId(reading, index);
+    const classes = [];
+    if (isNew) classes.push("is-new");
+    if (info.hasAlert) classes.push("has-alert-row");
+    const classAttr = classes.length ? ` class="${classes.join(" ")}"` : "";
+    const row = `<tr${classAttr}>${readingTimeCellHtml(reading)}${readingModeCellHtml(reading)}<td class="alert-cell">${historyAlertCellHtml(info, detailId)}</td>${readingValueCellsHtml(reading)}</tr>`;
+    return info.hasAlert
+      ? `${row}${historyAlertDetailRowHtml(reading, info, detailId)}`
+      : row;
+  }
+
+  function historyRowsHtml(rows) {
+    return rows.map(historyRowHtml).join("");
   }
 
   function renderTable() {
@@ -1210,7 +1443,24 @@
       });
       return alerts;
     }
-    if (isFaultMode(latest)) {
+    const alertInfo = getReadingAlertInfo(latest);
+    if (alertInfo.severity === "critical" && alertInfo.faultCode) {
+      alerts.push({
+        key: `inverter-fault-${alertInfo.faultCode}`,
+        severity: "danger",
+        title: `Critical Fault F${alertInfo.faultCode}`,
+        detail: `${inverterCodeMeaning(alertInfo.faultCode)} ${inverterCodeCheck(alertInfo.faultCode, latest)}`,
+      });
+    } else if (alertInfo.severity === "warning") {
+      alerts.push({
+        key: `inverter-warning-${alertInfo.warningCodes.join("-")}`,
+        severity: "warning",
+        title: `Inverter Warning ${alertInfo.warningCodes.join(", ")}`,
+        detail: alertInfo.warningCodes
+          .map((code) => `${code}: ${inverterCodeMeaning(code)} ${inverterCodeCheck(code, latest)}`)
+          .join(" \u00b7 "),
+      });
+    } else if (isFaultMode(latest)) {
       alerts.push({
         key: "fault",
         severity: "danger",
@@ -1307,14 +1557,53 @@
   }
 
   function renderFaultBanner() {
-    const hasFault = isFaultMode(state.latest);
-    if (hasFault) {
-      setText(els.faultCode, "F");
-      els.faultBanner.hidden = false;
-    } else {
-      setText(els.faultCode, "\u2014");
+    const latest = state.latest;
+    if (!latest) {
       els.faultBanner.hidden = true;
+      return;
     }
+    const info = getReadingAlertInfo(latest);
+    if (!info.hasAlert) {
+      if (!isFaultMode(latest)) {
+        els.faultBanner.hidden = true;
+        return;
+      }
+      els.faultBanner.classList.remove("alert-warning");
+      els.faultBanner.classList.add("alert-danger");
+      setText(els.faultTitle, "Critical Fault Mode Active");
+      setText(
+        els.faultDetail,
+        "Work mode is F. Check the inverter LCD and i.Solar Log.",
+      );
+      els.faultCodes.innerHTML =
+        '<span class="alert-pill is-fault">MODE F</span>';
+      els.faultBanner.hidden = false;
+      return;
+    }
+
+    const isCritical = info.severity === "critical";
+    els.faultBanner.classList.toggle("alert-danger", isCritical);
+    els.faultBanner.classList.toggle("alert-warning", !isCritical);
+    if (isCritical && info.faultCode) {
+      setText(els.faultTitle, `Critical Fault Active \u00b7 F${info.faultCode}`);
+      setText(
+        els.faultDetail,
+        `${inverterCodeMeaning(info.faultCode)} ${inverterCodeCheck(info.faultCode, latest)}`,
+      );
+    } else {
+      setText(
+        els.faultTitle,
+        `Warning Active \u00b7 ${info.warningCodes.join(", ")}`,
+      );
+      setText(
+        els.faultDetail,
+        info.warningCodes
+          .map((code) => `${code}: ${inverterCodeMeaning(code)}`)
+          .join(" \u00b7 "),
+      );
+    }
+    els.faultCodes.innerHTML = readingAlertPillsHtml(info);
+    els.faultBanner.hidden = false;
   }
 
   function renderChartHeader() {
@@ -1798,6 +2087,7 @@
       }
       clearError();
       renderAll();
+      refreshTodayAlertCount();
       if (state.history.rows.length === 0) loadHistory();
     } catch (error) {
       console.error("Telemetry refresh failed:", error);
@@ -1868,6 +2158,7 @@
       renderTable();
     }, 2900);
     renderAll();
+    if (getReadingAlertInfo(incoming).hasAlert) refreshTodayAlertCount();
     if (state.view === "history" && state.historyPage === 1) {
       loadHistoryPage(1);
     }
@@ -2228,6 +2519,65 @@
     window.setTimeout(() => target.classList.remove("is-flash"), 1100);
   }
 
+  function normalizeHistoryAlertFilter(value) {
+    return value === "warnings" || value === "critical" ? value : "all";
+  }
+
+  function renderHistoryAlertTabs() {
+    const active = normalizeHistoryAlertFilter(state.historyAlertFilter);
+    document.querySelectorAll("[data-history-alert-filter]").forEach((button) => {
+      const isActive =
+        button.getAttribute("data-history-alert-filter") === active;
+      button.classList.toggle("is-active", isActive);
+      button.setAttribute("aria-selected", isActive ? "true" : "false");
+    });
+  }
+
+  function setHistoryAlertFilter(value, loadPage = true) {
+    state.historyAlertFilter = normalizeHistoryAlertFilter(value);
+    renderHistoryAlertTabs();
+    if (loadPage) {
+      state.historyPage = 1;
+      loadHistoryPage(1);
+    }
+  }
+
+  function renderTodayAlertBadge() {
+    const shortcut = els.historyWarningShortcut;
+    const count = Math.max(0, Number(state.todayAlertCount) || 0);
+    const label = `${formatNumber(count, 0)} warning${count === 1 ? "" : "s"} today`;
+    setText(els.historyWarningCount, label);
+    if (!shortcut) return;
+    shortcut.classList.toggle("is-zero", count === 0);
+    shortcut.setAttribute(
+      "aria-label",
+      `${label} \u2014 open Warnings & Faults`,
+    );
+    shortcut.title =
+      count === 0
+        ? "Open Warnings & Faults"
+        : `Show ${count} warning${count === 1 ? "" : "s"} and fault snapshot${count === 1 ? "" : "s"} from today`;
+  }
+
+  async function refreshTodayAlertCount() {
+    if (!state.supabase) return;
+    const requestId = ++state.todayAlertCountRequestId;
+    const startIso = new Date(pktDayStartMs(Date.now())).toISOString();
+    try {
+      const { count, error } = await state.supabase
+        .from("inverter_telemetry")
+        .select("id", { count: "exact", head: true })
+        .gte("recorded_at", startIso)
+        .or("fault1.neq.0,warning.neq.[]");
+      if (requestId !== state.todayAlertCountRequestId) return;
+      if (error) throw error;
+      state.todayAlertCount = Number(count) || 0;
+      renderTodayAlertBadge();
+    } catch (error) {
+      console.error("Today's alert count failed:", error);
+    }
+  }
+
   function setView(viewName) {
     const mainEl = document.querySelector("main");
     const historyEl = byId("history-view");
@@ -2238,6 +2588,8 @@
     historyEl.hidden = !isHistory;
     if (isHistory) {
       state.historyPage = 1;
+      renderHistoryAlertTabs();
+      refreshTodayAlertCount();
       if (window.location.hash !== "#history") {
         history.replaceState(null, "", "#history");
       }
@@ -2279,6 +2631,7 @@
       endIso,
       mode: byId("history-mode-filter")?.value || "all",
       watt: byId("history-watt-filter")?.value || "all",
+      alert: normalizeHistoryAlertFilter(state.historyAlertFilter),
       from: byId("history-from")?.value || "",
       to: byId("history-to")?.value || "",
     };
@@ -2300,6 +2653,11 @@
     if (filters.mode !== "all") next = next.eq("work_mode", filters.mode);
     if (filters.watt === "pv_gt_0") next = next.gt("pv_w", 0);
     if (filters.watt === "load_gt_500") next = next.gt("load_w", 500);
+    if (filters.alert === "warnings") {
+      next = next.or("fault1.neq.0,warning.neq.[]");
+    } else if (filters.alert === "critical") {
+      next = next.neq("fault1", "0");
+    }
     return next;
   }
 
@@ -2329,7 +2687,7 @@
     const pageSize = getHistoryPageSize();
     const filters = getHistoryFilters();
 
-    tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Loading history\u2026</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" class="table-empty">Loading history\u2026</td></tr>';
     if (prevBtn) prevBtn.disabled = true;
     if (nextBtn) nextBtn.disabled = true;
 
@@ -2355,7 +2713,7 @@
           continue;
         }
         state.historyRows = [];
-        tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Failed to load history.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10" class="table-empty">Failed to load history.</td></tr>';
         if (prevBtn) prevBtn.disabled = state.historyPage <= 1;
         if (nextBtn) nextBtn.disabled = true;
         return;
@@ -2373,8 +2731,12 @@
       state.historyRows = rows;
       state.historyTotal = total;
 
+      const filterLabel = HISTORY_ALERT_FILTER_LABELS[filters.alert] || "";
       if (metaEl) {
-        setText(metaEl, `${formatNumber(total, 0)} matching record${total === 1 ? "" : "s"}`);
+        setText(
+          metaEl,
+          `${formatNumber(total, 0)} matching record${total === 1 ? "" : "s"}${filterLabel ? ` \u00b7 ${filterLabel}` : ""}`,
+        );
       }
       if (pageInfoEl) {
         setText(pageInfoEl, `Page ${state.historyPage} of ${totalPages}`);
@@ -2383,10 +2745,16 @@
       if (nextBtn) nextBtn.disabled = state.historyPage >= totalPages;
 
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="9" class="table-empty">No readings match the selected filters.</td></tr>';
+        const emptyMessage =
+          filters.alert === "warnings"
+            ? "No warnings or faults match the selected filters."
+            : filters.alert === "critical"
+              ? "No critical faults match the selected filters."
+              : "No readings match the selected filters.";
+        tbody.innerHTML = `<tr><td colspan="10" class="table-empty">${emptyMessage}</td></tr>`;
         return;
       }
-      tbody.innerHTML = rows.map(readingRowHtml).join("");
+      tbody.innerHTML = historyRowsHtml(rows);
       return;
     }
   }
@@ -2453,6 +2821,8 @@
       const headers = [
         "recorded_at",
         "work_mode",
+        "fault1",
+        "warning",
         "pv_w",
         "pv_v",
         "grid_w",
@@ -2468,7 +2838,17 @@
       ];
       const lines = [headers.join(",")];
       for (const row of rows) {
-        lines.push(headers.map((header) => csvCell(row[header] ?? "")).join(","));
+        lines.push(
+          headers
+            .map((header) => {
+              const value = row[header];
+              if (header === "warning" && Array.isArray(value)) {
+                return csvCell(JSON.stringify(value));
+              }
+              return csvCell(value ?? "");
+            })
+            .join(","),
+        );
       }
       const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
@@ -2497,10 +2877,37 @@
       event.stopPropagation();
       setView("history");
     });
+    byId("history-warning-shortcut")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setHistoryAlertFilter("warnings", false);
+      setView("history");
+    });
     byId("back-to-dashboard")?.addEventListener("click", () => setView("dashboard"));
     byId("export-csv-button")?.addEventListener("click", exportHistoryCsv);
     byId("history-prev-page")?.addEventListener("click", () => loadHistoryPage(state.historyPage - 1));
     byId("history-next-page")?.addEventListener("click", () => loadHistoryPage(state.historyPage + 1));
+
+    byId("history-alert-tabs")?.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-history-alert-filter]");
+      if (!button) return;
+      const nextFilter = normalizeHistoryAlertFilter(
+        button.getAttribute("data-history-alert-filter"),
+      );
+      if (nextFilter === state.historyAlertFilter) return;
+      setHistoryAlertFilter(nextFilter);
+    });
+
+    byId("history-table-body")?.addEventListener("click", (event) => {
+      const toggle = event.target.closest("[data-alert-toggle]");
+      if (!toggle) return;
+      const detailId = toggle.getAttribute("aria-controls");
+      const detail = detailId ? document.getElementById(detailId) : null;
+      if (!detail) return;
+      const isExpanded = toggle.getAttribute("aria-expanded") === "true";
+      toggle.setAttribute("aria-expanded", isExpanded ? "false" : "true");
+      detail.hidden = isExpanded;
+    });
 
     const onFilterChange = () => {
       const isCustom = byId("history-range-filter")?.value === "custom";
@@ -2608,6 +3015,8 @@
       storedTheme = localStorage.getItem(STORAGE_THEME) || "dark";
     } catch (_) {}
     applyTheme(storedTheme, false);
+    renderHistoryAlertTabs();
+    renderTodayAlertBadge();
     setRealtimeStatus("connecting");
     renderAll();
 

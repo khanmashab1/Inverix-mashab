@@ -1,4 +1,4 @@
-const CACHE_NAME = "veyron-monitor-v9";
+const CACHE_NAME = "veyron-monitor-v10";
 const APP_SHELL = [
   "./",
   "./index.html",
