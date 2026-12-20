@@ -1187,7 +1187,9 @@ async function sendInverterIssueAlerts(
       continue;
     }
     const sent = await sendResendEmail(
-      `WARNING: Inverex Veyron Warning ${code}`,
+      code === "05"
+        ? "INFO: Line Fail / Grid Outage (Warning 05)"
+        : `WARNING: Inverex Veyron Warning ${code}`,
       buildInverterIssueEmail("warning", code, raw, row),
     );
     if (sent) {

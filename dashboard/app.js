@@ -95,8 +95,7 @@
     "02": "Over-temperature or NTC sensor issue",
     "03": "Battery voltage too high",
     "04": "Battery voltage too low",
-    "05":
-      "Output short-circuit / internal converter over-temp warning. If Load = 0 W and Temp < 60 °C, this is likely a transient/cloud warning flag.",
+    "05": "Output short-circuit / internal converter over-temp fault",
     "06": "Output voltage too high",
     "07": "Overload time out",
   };
@@ -109,6 +108,14 @@
     "05": "Verify the inverter LCD and i.Solar Log before restarting.",
     "06": "Disconnect sensitive loads and have the output stage inspected.",
     "07": "Reduce load, let the inverter cool, and investigate recurring overloads.",
+  };
+
+  const INVERTER_WARNING_MEANINGS = {
+    "05": "Utility grid voltage dropped or disconnected. The inverter switched to battery/solar backup normally.",
+  };
+
+  const INVERTER_WARNING_CHECKS = {
+    "05": "No inverter fault. Confirm grid supply status if power is out longer than usual.",
   };
 
   const HISTORY_ALERT_FILTER_LABELS = {
@@ -1248,20 +1255,19 @@
     };
   }
 
-  function inverterCodeMeaning(code) {
+  function inverterCodeMeaning(code, kind = "fault") {
+    if (kind === "warning" && INVERTER_WARNING_MEANINGS[code]) {
+      return INVERTER_WARNING_MEANINGS[code];
+    }
     return (
       INVERTER_CODE_MEANINGS[code] ||
       `Unknown code ${code} \u2014 check i.Solar Log / LCD.`
     );
   }
 
-  function inverterCodeCheck(code, reading) {
-    if (code === "05") {
-      const load = toNumber(reading.load_w);
-      const temperature = toNumber(reading.inverter_temp);
-      if (load === 0 && temperature !== null && temperature < 60) {
-        return "Verify the inverter LCD and i.Solar Log; at 0 W load and below 60 \u00b0C this may be a transient cloud warning flag.";
-      }
+  function inverterCodeCheck(code, reading, kind = "fault") {
+    if (kind === "warning" && INVERTER_WARNING_CHECKS[code]) {
+      return INVERTER_WARNING_CHECKS[code];
     }
     return (
       INVERTER_CODE_CHECKS[code] ||
@@ -1271,7 +1277,11 @@
 
   function alertPillHtml(kind, code) {
     const isFault = kind === "fault";
-    const label = isFault ? `FAULT F${code}` : `WARN ${code}`;
+    const label = isFault
+      ? `FAULT F${code}`
+      : code === "05"
+        ? "LINE FAIL"
+        : `WARN ${code}`;
     return `<span class="alert-pill ${isFault ? "is-fault" : "is-warning"}">${escapeHtml(label)}</span>`;
   }
 
@@ -1319,9 +1329,10 @@
       </div>`);
     }
     for (const code of info.warningCodes) {
+      const pillLabel = code === "05" ? "LINE FAIL" : `WARN ${code}`;
       issues.push(`<div class="alert-detail-issue is-warning">
-        <span class="alert-pill is-warning">WARN ${escapeHtml(code)}</span>
-        <div><strong>${escapeHtml(inverterCodeMeaning(code))}</strong><span>${escapeHtml(inverterCodeCheck(code, reading))}</span></div>
+        <span class="alert-pill is-warning">${escapeHtml(pillLabel)}</span>
+        <div><strong>${escapeHtml(inverterCodeMeaning(code, "warning"))}</strong><span>${escapeHtml(inverterCodeCheck(code, reading, "warning"))}</span></div>
       </div>`);
     }
     const rawLine = `warning=${readingRawWarningJson(reading)} \u00b7 fault1=${readingRawFaultValue(reading)}`;
@@ -1590,6 +1601,15 @@
         els.faultDetail,
         `${inverterCodeMeaning(info.faultCode)} ${inverterCodeCheck(info.faultCode, latest)}`,
       );
+    } else if (
+      info.warningCodes.length === 1 &&
+      info.warningCodes[0] === "05"
+    ) {
+      setText(els.faultTitle, "Grid Offline (Line Fail)");
+      setText(
+        els.faultDetail,
+        `${inverterCodeMeaning("05", "warning")} ${inverterCodeCheck("05", latest, "warning")}`,
+      );
     } else {
       setText(
         els.faultTitle,
@@ -1598,7 +1618,7 @@
       setText(
         els.faultDetail,
         info.warningCodes
-          .map((code) => `${code}: ${inverterCodeMeaning(code)}`)
+          .map((code) => `${code}: ${inverterCodeMeaning(code, "warning")}`)
           .join(" \u00b7 "),
       );
     }

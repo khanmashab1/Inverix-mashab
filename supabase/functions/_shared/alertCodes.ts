@@ -18,8 +18,7 @@ export const INVERTER_CODE_MEANINGS: Record<string, string> = {
   "02": "Over-temperature or NTC sensor issue",
   "03": "Battery voltage too high",
   "04": "Battery voltage too low",
-  "05":
-    "Output short-circuit / internal converter over-temp warning. If Load = 0 W and Temp < 60 \u00b0C, this is likely a transient/cloud warning flag.",
+  "05": "Output short-circuit / internal converter over-temp fault",
   "06": "Output voltage too high",
   "07": "Overload time out",
 };
@@ -33,6 +32,14 @@ export const INVERTER_CODE_CHECKS: Record<string, string> = {
   "05": "Verify the inverter LCD and i.Solar Log before restarting.",
   "06": "Disconnect sensitive loads and have the output stage inspected.",
   "07": "Reduce load, let the inverter cool, and investigate recurring overloads.",
+};
+
+export const INVERTER_WARNING_MEANINGS: Record<string, string> = {
+  "05": "Utility grid voltage dropped or disconnected. The inverter switched to battery/solar backup normally.",
+};
+
+export const INVERTER_WARNING_CHECKS: Record<string, string> = {
+  "05": "No inverter fault. Confirm grid supply status if power is out longer than usual.",
 };
 
 const UNKNOWN_CODE_FALLBACK = "check i.Solar Log / LCD.";
@@ -146,7 +153,13 @@ export function getInverterAlertInfo(
   };
 }
 
-export function getInverterCodeMeaning(code: string): string {
+export function getInverterCodeMeaning(
+  code: string,
+  kind: "fault" | "warning" = "fault",
+): string {
+  if (kind === "warning" && INVERTER_WARNING_MEANINGS[code]) {
+    return INVERTER_WARNING_MEANINGS[code];
+  }
   return (
     INVERTER_CODE_MEANINGS[code] ??
     `Unknown code ${code} \u2014 ${UNKNOWN_CODE_FALLBACK}`
@@ -156,14 +169,10 @@ export function getInverterCodeMeaning(code: string): string {
 export function getInverterRecommendation(
   code: string,
   metrics: InverterAlertMetrics,
+  kind: "fault" | "warning" = "fault",
 ): string {
-  if (
-    code === "05" &&
-    metrics.loadW === 0 &&
-    metrics.tempC !== null &&
-    metrics.tempC < 60
-  ) {
-    return "Verify the inverter LCD and i.Solar Log; at 0 W load and below 60 \u00b0C this may be a transient cloud warning flag.";
+  if (kind === "warning" && INVERTER_WARNING_CHECKS[code]) {
+    return INVERTER_WARNING_CHECKS[code];
   }
   return (
     INVERTER_CODE_CHECKS[code] ??
