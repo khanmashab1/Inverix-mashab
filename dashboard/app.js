@@ -1330,9 +1330,13 @@
     }
     for (const code of info.warningCodes) {
       const pillLabel = code === "05" ? "LINE FAIL" : `WARN ${code}`;
+      const gridW = toNumber(reading.grid_w ?? reading.gridPowerInputActiveTotal) ?? 0;
+      const gridV = toNumber(reading.grid_v ?? reading.gridVoltageR) ?? 0;
+      const recoveringNote =
+        code === "05" && (gridV > 180 || gridW > 0) ? " (recovering)" : "";
       issues.push(`<div class="alert-detail-issue is-warning">
         <span class="alert-pill is-warning">${escapeHtml(pillLabel)}</span>
-        <div><strong>${escapeHtml(inverterCodeMeaning(code, "warning"))}</strong><span>${escapeHtml(inverterCodeCheck(code, reading, "warning"))}</span></div>
+        <div><strong>${escapeHtml(inverterCodeMeaning(code, "warning"))}${escapeHtml(recoveringNote)}</strong><span>${escapeHtml(inverterCodeCheck(code, reading, "warning"))}</span></div>
       </div>`);
     }
     const rawLine = `warning=${readingRawWarningJson(reading)} \u00b7 fault1=${readingRawFaultValue(reading)}`;
@@ -1593,6 +1597,7 @@
     }
 
     const isCritical = info.severity === "critical";
+    els.faultBanner.classList.remove("alert-banner--recovering");
     els.faultBanner.classList.toggle("alert-danger", isCritical);
     els.faultBanner.classList.toggle("alert-warning", !isCritical);
     if (isCritical && info.faultCode) {
@@ -1601,15 +1606,31 @@
         els.faultDetail,
         `${inverterCodeMeaning(info.faultCode)} ${inverterCodeCheck(info.faultCode, latest)}`,
       );
+      els.faultCodes.innerHTML = readingAlertPillsHtml(info);
     } else if (
       info.warningCodes.length === 1 &&
       info.warningCodes[0] === "05"
     ) {
-      setText(els.faultTitle, "Grid Offline (Line Fail)");
-      setText(
-        els.faultDetail,
-        `${inverterCodeMeaning("05", "warning")} ${inverterCodeCheck("05", latest, "warning")}`,
-      );
+      const gridW = toNumber(latest.grid_w ?? latest.gridPowerInputActiveTotal) ?? 0;
+      const gridV = toNumber(latest.grid_v ?? latest.gridVoltageR) ?? 0;
+      if (gridW > 0 || gridV > 180) {
+        els.faultBanner.classList.remove("alert-warning");
+        els.faultBanner.classList.add("alert-banner--recovering");
+        setText(els.faultTitle, "Grid Voltage Low / Line Fail (Recovering)");
+        setText(
+          els.faultDetail,
+          `Grid is back (${gridV.toFixed(1)} V, ${Math.round(gridW)} W), but warning 05 is still clearing in cloud telemetry.`,
+        );
+        els.faultCodes.innerHTML =
+          '<span class="alert-pill alert-badge--recovering">RECOVERING</span>';
+      } else {
+        setText(els.faultTitle, "Grid Offline (Line Fail)");
+        setText(
+          els.faultDetail,
+          `${inverterCodeMeaning("05", "warning")} ${inverterCodeCheck("05", latest, "warning")}`,
+        );
+        els.faultCodes.innerHTML = readingAlertPillsHtml(info);
+      }
     } else {
       setText(
         els.faultTitle,
@@ -1621,8 +1642,8 @@
           .map((code) => `${code}: ${inverterCodeMeaning(code, "warning")}`)
           .join(" \u00b7 "),
       );
+      els.faultCodes.innerHTML = readingAlertPillsHtml(info);
     }
-    els.faultCodes.innerHTML = readingAlertPillsHtml(info);
     els.faultBanner.hidden = false;
   }
 
